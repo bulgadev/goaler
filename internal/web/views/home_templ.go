@@ -130,7 +130,7 @@ func HomePage(d HomeData) templ.Component {
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "</nav></div></header><main class=\"home-main\"><section class=\"home-hero\"><div class=\"home-copy\"><h1>Goals that pay points, plus notes and docs</h1><p>Track one-time, daily, weekly, and repeatable goals in a single checklist. Checking off a goal pays out its points, and unchecking it takes them back. Daily goals reset at your local midnight, and weekly goals reset on Monday.</p><p>Keep quick colored notes right below your goals, like sticky notes on a desk. When a note grows longer, switch to the Notes tab for nested folders, a clean rich-text editor, and one-click Markdown export.</p><p>Your account stays signed in across the web app and the desktop client. Turn on an optional 4-digit passcode to lock the screen between sessions without signing out, so private notes stay out of sight.</p><p>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 13, "</nav></div></header><main class=\"home-main\"><section class=\"home-hero\"><div class=\"home-copy\"><h1>Goals that pay points, plus notes and docs</h1><p>Track one-time, daily, weekly, and repeatable goals in a single checklist. Checking off a goal pays out its points, and unchecking it takes them back. Daily goals reset at your local midnight, and weekly goals reset on Monday.</p><p>Keep quick colored notes right below your goals, like sticky notes on a desk. When a note grows longer, switch to the Notes tab for nested folders, a clean rich-text editor, and one-click Markdown export.</p><p>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
@@ -185,7 +185,7 @@ func HomePage(d HomeData) templ.Component {
 			var templ_7745c5c3_Var7 string
 			templ_7745c5c3_Var7, templ_7745c5c3_Err = templruntime.NewAttributeExpression(templ.SafeURL(d.GitHubURL)).ResolveURL(ctx)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/views/home.templ`, Line: 189, Col: 57}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/views/home.templ`, Line: 185, Col: 57}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var7)
 			if templ_7745c5c3_Err != nil {
@@ -208,7 +208,7 @@ func HomePage(d HomeData) templ.Component {
 			var templ_7745c5c3_Var8 string
 			templ_7745c5c3_Var8, templ_7745c5c3_Err = templruntime.NewAttributeExpression(templ.SafeURL(d.GitHubURL)).ResolveURL(ctx)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/views/home.templ`, Line: 199, Col: 43}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/views/home.templ`, Line: 195, Col: 43}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var8)
 			if templ_7745c5c3_Err != nil {
