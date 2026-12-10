@@ -1,0 +1,164 @@
+package views
+
+templ SettingsPage(d SettingsData) {
+	<!DOCTYPE html>
+	<html lang="en">
+		@head("Settings · Goaler")
+		<body>
+			<header class="bar">
+				<div class="bar-left">
+					<a class="icon-btn" href="/" aria-label="Back">
+						@icon("back")
+					</a>
+					<span class="brand">Settings</span>
+				</div>
+			</header>
+			<main class="settings-main">
+				if d.Notice != "" {
+					<p class="settings-msg ok" role="status">{ d.Notice }</p>
+				}
+				if d.Error != "" {
+					<p class="settings-msg err" role="alert">{ d.Error }</p>
+				}
+				<section class="settings-sec">
+					<h2 class="settings-heading">Account</h2>
+					<form class="group settings-form" method="post" action="/settings/profile">
+						<div class="settings-row">
+							<span class="settings-label">Username</span>
+							<span class="settings-val">{ d.User.Username }</span>
+						</div>
+						<label class="settings-field">
+							<span>Email <small>(optional)</small></span>
+							<input type="email" name="email" value={ d.User.Email } placeholder="Not set" autocomplete="email"/>
+						</label>
+						<label class="settings-field">
+							<span>Timezone</span>
+							<select name="timezone">
+								for _, tz := range timezoneOptions(d.User.Timezone) {
+									<option value={ tz } selected?={ tz == d.User.Timezone }>{ tz }</option>
+								}
+							</select>
+						</label>
+						<div class="settings-actions">
+							<button type="submit" class="btn-primary btn-sm">Save changes</button>
+						</div>
+					</form>
+				</section>
+				<section class="settings-sec">
+					<h2 class="settings-heading">Passcode</h2>
+					<div class="group">
+						if d.Passcode {
+							<a class="row" href="/settings/passcode/off" role="switch" aria-checked="true">
+								@icon("lock")
+								<span class="row-label">4-digit Passcode</span>
+								<span class="switch"></span>
+							</a>
+							<a class="row" href="/settings/passcode">
+								<span class="i"></span>
+								<span class="row-label">Change Passcode</span>
+								@icon("chevron")
+							</a>
+							<form method="post" action="/lock/now" class="row-form">
+								<button type="submit" class="row row-btn">
+									<span class="i"></span>
+									<span class="row-label">Lock Now</span>
+									@icon("chevron")
+								</button>
+							</form>
+						} else {
+							<a class="row" href="/settings/passcode" role="switch" aria-checked="false">
+								@icon("lock")
+								<span class="row-label">4-digit Passcode</span>
+								<span class="switch"></span>
+							</a>
+						}
+					</div>
+					<p class="settings-hint">
+						Your account stays signed in. The passcode locks the screen when you close the browser or desktop app.
+					</p>
+				</section>
+				<section class="settings-sec">
+					<h2 class="settings-heading">Password</h2>
+					<form class="group settings-form" method="post" action="/settings/password">
+						<label class="settings-field">
+							<span>Current password</span>
+							<input type="password" name="current_password" required autocomplete="current-password"/>
+						</label>
+						<label class="settings-field">
+							<span>New password</span>
+							<input type="password" name="new_password" required minlength="8" maxlength="72" autocomplete="new-password"/>
+						</label>
+						<label class="settings-field">
+							<span>Confirm new password</span>
+							<input type="password" name="confirm_password" required minlength="8" maxlength="72" autocomplete="new-password"/>
+						</label>
+						<div class="settings-actions">
+							<button type="submit" class="btn-secondary btn-sm">Update password</button>
+						</div>
+					</form>
+				</section>
+				if d.Desktop {
+					<section class="settings-sec">
+						<h2 class="settings-heading">Desktop Server</h2>
+						<div class="group">
+							<a class="row" href="/_desktop/server">
+								<span class="row-label">Server</span>
+								<span class="settings-val">{ d.ServerURL }</span>
+								@icon("chevron")
+							</a>
+						</div>
+					</section>
+				}
+				<section class="settings-sec">
+					<div class="group">
+						<form method="post" action="/logout" class="row-form">
+							<button type="submit" class="row row-btn danger-row">
+								<span class="row-label">Sign out</span>
+							</button>
+						</form>
+					</div>
+				</section>
+			</main>
+		</body>
+	</html>
+}
+
+// PinPage is the full-screen passcode keypad. mode: unlock | set | change | off.
+templ PinPage(mode string) {
+	<!DOCTYPE html>
+	<html lang="en">
+		@head("Goaler")
+		<body class="pin-body">
+			<main class="pinpad" data-mode={ mode }>
+				<div class="pin-head">
+					@icon("lock")
+					<h1 class="pin-title">Enter Passcode</h1>
+					<div class="dots" aria-hidden="true">
+						<span class="dot"></span>
+						<span class="dot"></span>
+						<span class="dot"></span>
+						<span class="dot"></span>
+					</div>
+					<p class="pin-sub" aria-live="polite"></p>
+				</div>
+				<div class="keys">
+					for _, k := range pinKeys {
+						<button class="key" type="button" data-d={ k.D }>
+							<span class="num">{ k.D }</span>
+							<span class="abc">{ k.L }</span>
+						</button>
+					}
+					<span></span>
+					<button class="key zero" type="button" data-d="0"><span class="num">0</span></button>
+					<button class="pin-del" type="button"></button>
+				</div>
+				if mode == "unlock" {
+					<form method="post" action="/logout" class="pin-logout">
+						<button type="submit">Sign out</button>
+					</form>
+				}
+			</main>
+			<script src="/static/pin.js"></script>
+		</body>
+	</html>
+}

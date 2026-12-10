@@ -1,0 +1,134 @@
+package views
+
+import "goaler/internal/store"
+
+templ GoalList(goals []*store.Goal) {
+	<section id="goals">
+		if len(goals) > 0 {
+			<div class="goals">
+				for _, g := range open(goals) {
+					@goalRow(g)
+				}
+				if len(done(goals)) > 0 {
+					<hr/>
+					for _, g := range done(goals) {
+						@goalRow(g)
+					}
+				}
+			</div>
+		}
+	</section>
+}
+
+templ goalRow(g *store.Goal) {
+	<div class={ "goal", templ.KV("done", g.Done) } data-goal-id={ i64toa(g.ID) }>
+		if g.Kind == store.KindRepeat {
+			<button
+				class="tick plus"
+				aria-label="Add one"
+				hx-post={ goalURL(g, "/complete") }
+				hx-target="#goals"
+				hx-swap="outerHTML"
+			>
+				@icon("plus")
+			</button>
+		} else {
+			<button
+				class="tick"
+				aria-label="Done"
+				aria-pressed={ boolStr(g.Done) }
+				hx-post={ goalURL(g, "/toggle") }
+				hx-target="#goals"
+				hx-swap="outerHTML"
+			>
+				@icon("check")
+			</button>
+		}
+		<button class="goal-title" hx-get={ goalURL(g, "/edit") } hx-target="#modal">{ g.Title }</button>
+		switch g.Kind {
+			case store.KindDaily:
+				<span class="meta">daily</span>
+			case store.KindWeekly:
+				<span class="meta">weekly</span>
+			case store.KindRepeat:
+				if g.CountToday > 0 {
+					<button
+						class="undo"
+						aria-label="Remove one"
+						hx-post={ goalURL(g, "/undo") }
+						hx-target="#goals"
+						hx-swap="outerHTML"
+					>
+						@icon("minus")
+					</button>
+					<span class="meta count">×{ itoa(g.CountToday) }</span>
+				}
+		}
+		<span class="meta pts">+{ itoa(g.Points) }</span>
+	</div>
+}
+
+// GoalDialog is the create (g == nil) / edit popup.
+templ GoalDialog(g *store.Goal) {
+	<form
+		class="sheet"
+		if g == nil {
+			hx-post="/goals"
+		} else {
+			hx-put={ goalURL(g, "") }
+		}
+		hx-target="#goals"
+		hx-swap="outerHTML"
+	>
+		<input
+			class="sheet-title"
+			name="title"
+			placeholder="Goal"
+			required
+			autofocus
+			autocomplete="off"
+			if g != nil {
+				value={ g.Title }
+			}
+		/>
+		<div class="goal-opts">
+			<div class="chips" role="radiogroup" aria-label="Repeats">
+				for _, k := range store.Kinds {
+					<label class="chip">
+						<input
+							type="radio"
+							name="kind"
+							value={ string(k) }
+							checked?={ (g == nil && k == store.KindOnce) || (g != nil && g.Kind == k) }
+						/>
+						{ k.Label() }
+					</label>
+				}
+			</div>
+			<label class="pts-field" title="Points">
+				@icon("star")
+				<input
+					type="number"
+					name="points"
+					min="0"
+					max="10000"
+					aria-label="Points"
+					if g == nil {
+						value="10"
+					} else {
+						value={ itoa(g.Points) }
+					}
+				/>
+			</label>
+		</div>
+		<div class="sheet-bar">
+			if g != nil {
+				<button type="button" class="icon-btn" aria-label="Delete" title="Delete" hx-delete={ goalURL(g, "") } hx-target="#goals" hx-swap="outerHTML">
+					@icon("trash")
+				</button>
+			}
+			<span class="grow"></span>
+			<button type="submit" class="text-btn">Save</button>
+		</div>
+	</form>
+}

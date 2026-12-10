@@ -1,0 +1,318 @@
+package views
+
+import (
+	"strings"
+
+	"goaler/internal/store"
+)
+
+templ DocsPage(p store.Points, roots []*store.FolderNode, rootDocs []*store.Doc, folders []store.FolderOption, active *store.Doc, nativeExport bool) {
+	<!DOCTYPE html>
+	<html lang="en">
+		@head("Notes · Goaler")
+		<body class="docs-page" data-native-export={ boolStr(nativeExport) }>
+			@topBar("docs", p)
+			@DocsWorkspace(roots, rootDocs, folders, active, false)
+			<script src="/static/docs.js"></script>
+		</body>
+	</html>
+}
+
+templ DocsWorkspace(roots []*store.FolderNode, rootDocs []*store.Doc, folders []store.FolderOption, active *store.Doc, focusTitle bool) {
+	<div id="docs-app" class="docs-app">
+		<div class="doc-backdrop" data-close-sidebar></div>
+		<aside class="doc-sidebar" aria-label="Notes list">
+			<div class="doc-sidebar-head">
+				<button
+					type="button"
+					class="new-doc-btn"
+					hx-post="/docs"
+					hx-target="#docs-app"
+					hx-swap="outerHTML"
+				>
+					@icon("plus")
+					<span>New note</span>
+				</button>
+				<button
+					type="button"
+					class="new-folder-btn"
+					data-new-folder
+					aria-label="New folder"
+					title="New folder"
+				>
+					@icon("folder-plus")
+				</button>
+			</div>
+			@DocTree(roots, rootDocs, activeDocID(active))
+			<div class="doc-sidebar-foot">
+				<a class="icon-btn" href="/settings" aria-label="Settings" title="Settings">
+					@icon("gear")
+				</a>
+			</div>
+		</aside>
+		@DocPane(active, folders, focusTitle)
+	</div>
+}
+
+templ DocTree(roots []*store.FolderNode, rootDocs []*store.Doc, activeID int64) {
+	<nav id="doc-tree" class="doc-list" aria-label="Folders and notes">
+		for _, node := range roots {
+			@folderTreeNode(node, activeID)
+		}
+		<div class="doc-root-zone" data-drop-root="true">
+			for _, d := range rootDocs {
+				@docSidebarItem(d, d.ID == activeID, 0)
+			}
+			<div class="doc-root-hint">Drop here to move to root</div>
+		</div>
+	</nav>
+}
+
+templ folderTreeNode(node *store.FolderNode, activeID int64) {
+	<div class="folder-branch" data-folder-id={ i64toa(node.Folder.ID) }>
+		<div
+			class="folder-row"
+			draggable="true"
+			data-folder-id={ i64toa(node.Folder.ID) }
+			data-depth={ itoa(node.Depth) }
+			style={ depthStyle(node.Depth) }
+		>
+			<button
+				type="button"
+				class="folder-toggle"
+				data-toggle-folder={ i64toa(node.Folder.ID) }
+				aria-expanded="true"
+				aria-label="Toggle folder"
+			>
+				@icon("chevron")
+			</button>
+			<span class="folder-icon">@icon("folder")</span>
+			<span class="folder-name">{ node.Folder.Name }</span>
+			<span class="folder-count">{ itoa(node.TotalDocs) }</span>
+			<div class="folder-actions">
+				<button
+					type="button"
+					class="folder-act"
+					data-new-doc-in={ i64toa(node.Folder.ID) }
+					title="New note in folder"
+					aria-label="New note in folder"
+				>
+					@icon("plus")
+				</button>
+				<button
+					type="button"
+					class="folder-act"
+					data-new-subfolder={ i64toa(node.Folder.ID) }
+					title="New subfolder"
+					aria-label="New subfolder"
+				>
+					@icon("folder-plus")
+				</button>
+				<button
+					type="button"
+					class="folder-act"
+					data-rename-folder={ i64toa(node.Folder.ID) }
+					data-folder-name={ node.Folder.Name }
+					title="Rename folder"
+					aria-label="Rename folder"
+				>
+					@icon("edit")
+				</button>
+				<button
+					type="button"
+					class="folder-act folder-del"
+					data-delete-folder={ i64toa(node.Folder.ID) }
+					title="Delete folder"
+					aria-label="Delete folder"
+				>
+					@icon("trash")
+				</button>
+			</div>
+		</div>
+		<div class="folder-children">
+			for _, child := range node.Children {
+				@folderTreeNode(child, activeID)
+			}
+			for _, d := range node.Docs {
+				@docSidebarItem(d, d.ID == activeID, node.Depth+1)
+			}
+		</div>
+	</div>
+}
+
+templ docSidebarItem(d *store.Doc, active bool, depth int) {
+	<a
+		class={ "doc-item", templ.KV("active", active), templ.KV("nested", depth > 0) }
+		draggable="true"
+		data-doc-id={ i64toa(d.ID) }
+		style={ depthStyle(depth) }
+		href={ docURL(d, "") }
+		hx-get={ docURL(d, "/editor") }
+		hx-target="#doc-pane"
+		hx-swap="outerHTML"
+		hx-push-url={ docURL(d, "") }
+	>
+		<span class={ "doc-item-title", templ.KV("untitled", strings.TrimSpace(d.Title) == "") }>{ docTitle(d) }</span>
+		if snippet := docSnippet(d); snippet != "" {
+			<span class="doc-item-preview">{ snippet }</span>
+		} else {
+			<span class="doc-item-preview"></span>
+		}
+	</a>
+}
+
+templ DocFolderSelect(d *store.Doc, folders []store.FolderOption, oob bool) {
+	<div
+		id="doc-folder-wrap"
+		class={ "doc-folder-wrap", templ.KV("empty", len(folders) == 0) }
+		if oob {
+			hx-swap-oob="true"
+		}
+	>
+		@icon("folder")
+		<select class="doc-folder-select" data-doc-id={ i64toa(d.ID) } aria-label="Move note to folder">
+			<option value="" selected?={ d.FolderID == nil }>No folder</option>
+			for _, f := range folders {
+				<option value={ i64toa(f.ID) } selected?={ docInFolder(d, f.ID) }>{ f.Label }</option>
+			}
+		</select>
+	</div>
+}
+
+templ DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) {
+	<section
+		id="doc-pane"
+		class="doc-pane"
+		if d != nil {
+			data-doc-id={ i64toa(d.ID) }
+		}
+		if focusTitle {
+			data-focus-title="true"
+		}
+	>
+		if d == nil {
+			<div class="doc-empty">
+				<div class="doc-toolbar doc-toolbar-mobile-only">
+					<button type="button" class="tb-btn sidebar-toggle" data-toggle-sidebar aria-label="Notes list" title="Notes list">
+						@icon("menu")
+					</button>
+				</div>
+				<div class="doc-empty-inner">
+					@icon("note")
+					<p>No notes yet</p>
+					<button
+						type="button"
+						class="new-doc-cta"
+						hx-post="/docs"
+						hx-target="#docs-app"
+						hx-swap="outerHTML"
+					>
+						@icon("plus")
+						<span>New note</span>
+					</button>
+				</div>
+			</div>
+		} else {
+			<div class="doc-toolbar" role="toolbar" aria-label="Formatting">
+				<button type="button" class="tb-btn sidebar-toggle" data-toggle-sidebar aria-label="Notes list" title="Notes list">
+					@icon("menu")
+				</button>
+				<div class="tb-group">
+					<button type="button" class="tb-btn tb-bold" data-cmd="bold" aria-label="Bold" title="Bold (Ctrl+B)" aria-pressed="false">B</button>
+					<button type="button" class="tb-btn tb-italic" data-cmd="italic" aria-label="Italic" title="Italic (Ctrl+I)" aria-pressed="false">I</button>
+					<button type="button" class="tb-btn tb-underline" data-cmd="underline" aria-label="Underline" title="Underline (Ctrl+U)" aria-pressed="false">U</button>
+					<button type="button" class="tb-btn tb-strike" data-cmd="strikeThrough" aria-label="Strikethrough" title="Strikethrough" aria-pressed="false">S</button>
+				</div>
+				<span class="tb-sep" aria-hidden="true"></span>
+				<div class="tb-size-wrap" title="Font size">
+					<button type="button" class="tb-size-step" data-size-step="-2" aria-label="Decrease font size">−</button>
+					<input
+						type="number"
+						class="tb-size"
+						min="10"
+						max="72"
+						step="1"
+						value="16"
+						aria-label="Font size in pixels"
+					/>
+					<button type="button" class="tb-size-step" data-size-step="2" aria-label="Increase font size">+</button>
+				</div>
+				<span class="tb-sep" aria-hidden="true"></span>
+				<div class="tb-group">
+					<button type="button" class="tb-btn tb-heading" data-block="H1" aria-label="Heading 1" title="Heading 1" aria-pressed="false">H1</button>
+					<button type="button" class="tb-btn tb-heading" data-block="H2" aria-label="Heading 2" title="Heading 2" aria-pressed="false">H2</button>
+				</div>
+				<span class="tb-sep" aria-hidden="true"></span>
+				<div class="tb-group">
+					<button type="button" class="tb-btn" data-cmd="insertUnorderedList" aria-label="Bullet list" title="Bullet list" aria-pressed="false">
+						@icon("list-ul")
+					</button>
+					<button type="button" class="tb-btn" data-cmd="insertOrderedList" aria-label="Numbered list" title="Numbered list" aria-pressed="false">
+						@icon("list-ol")
+					</button>
+					<button type="button" class="tb-btn" data-block="BLOCKQUOTE" aria-label="Quote" title="Quote" aria-pressed="false">
+						@icon("quote")
+					</button>
+					<button type="button" class="tb-btn" data-action="code" aria-label="Inline code" title="Inline code" aria-pressed="false">
+						@icon("code")
+					</button>
+				</div>
+				<span class="grow"></span>
+				<span class="doc-status" aria-live="polite">Saved</span>
+				<button
+					type="button"
+					class="tb-btn"
+					data-copy-md={ docURL(d, "/export.md") }
+					aria-label="Copy as Markdown"
+					title="Copy as Markdown"
+				>
+					@icon("copy")
+				</button>
+				<button
+					type="button"
+					class="tb-btn"
+					data-export-md={ docURL(d, "/export.md") }
+					data-filename={ docFilename(d) }
+					aria-label="Download Markdown"
+					title="Download .md"
+				>
+					@icon("download")
+				</button>
+				<button
+					type="button"
+					class="tb-btn tb-delete"
+					data-delete-url={ docURL(d, "") }
+					aria-label="Delete note"
+					title="Delete note"
+				>
+					@icon("trash")
+					<span class="tb-delete-label">Delete?</span>
+				</button>
+			</div>
+			<div class="doc-canvas">
+				<div class="doc-sheet">
+					@DocFolderSelect(d, folders, false)
+					<input
+						type="text"
+						class="doc-title"
+						name="title"
+						placeholder="Untitled"
+						autocomplete="off"
+						value={ d.Title }
+					/>
+					<div
+						class="doc-body"
+						contenteditable="true"
+						role="textbox"
+						aria-multiline="true"
+						aria-label="Note content"
+						data-placeholder="Start writing..."
+						spellcheck="true"
+					>
+						@templ.Raw(d.Content)
+					</div>
+				</div>
+			</div>
+		}
+	</section>
+}

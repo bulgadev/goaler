@@ -1,0 +1,210 @@
+package views
+
+templ HomePage(d HomeData) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>Goaler - Goals, notes, and docs in one place</title>
+			<meta name="description" content="Goals that pay out points, quick colored notes, and a folder-based rich-text editor with Markdown export. Open source and self-hostable in one Docker container."/>
+			if d.PublicURL != "" {
+				<link rel="canonical" href={ d.PublicURL + "/" }/>
+				<meta property="og:url" content={ d.PublicURL + "/" }/>
+				<meta property="og:image" content={ d.PublicURL + "/static/og-image.png" }/>
+				<meta name="twitter:image" content={ d.PublicURL + "/static/og-image.png" }/>
+			}
+			<meta property="og:type" content="website"/>
+			<meta property="og:site_name" content="Goaler"/>
+			<meta property="og:title" content="Goaler - Goals, notes, and docs in one place"/>
+			<meta property="og:description" content="Goals that pay out points, quick colored notes, and long-form docs with folders and Markdown export."/>
+			<meta name="twitter:card" content="summary_large_image"/>
+			<meta name="twitter:title" content="Goaler - Goals, notes, and docs in one place"/>
+			<meta name="twitter:description" content="Goals that pay out points, quick colored notes, and long-form docs with folders and Markdown export."/>
+			<meta name="theme-color" content="#fbbc04"/>
+			<link rel="icon" href="/static/icon.svg"/>
+			<link rel="stylesheet" href="/static/app.css"/>
+			@templ.Raw(homeJSONLD(d))
+		</head>
+		<body class="home-body">
+			<header class="home-banner">
+				<div class="home-banner-inner">
+					<a class="home-mark" href="/" aria-label="Goaler home">
+						<span class="home-logo-box">
+							<svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
+								<path d="M9 16.5l4.5 4.5L23 11.5" fill="none" stroke="#202124" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"></path>
+							</svg>
+						</span>
+						<span class="home-brand">goaler</span>
+					</a>
+					<nav class="home-nav" aria-label="Primary">
+						<a href="#features">Features</a>
+						<a href="#self-host">Self-host</a>
+						if d.GitHubURL != "" {
+							<a href={ templ.SafeURL(d.GitHubURL) } target="_blank" rel="noopener noreferrer">GitHub</a>
+						}
+						if d.SignedIn {
+							<a href="/">Open app</a>
+						} else {
+							<a href="/login">Sign in</a>
+						}
+					</nav>
+				</div>
+			</header>
+			<main class="home-main">
+				<section class="home-hero">
+					<div class="home-copy">
+						<h1>Goals that pay points, plus notes and docs</h1>
+						<p>
+							Track one-time, daily, weekly, and repeatable goals in a single checklist.
+							Checking off a goal pays out its points, and unchecking it takes them back.
+							Daily goals reset at your local midnight, and weekly goals reset on Monday.
+						</p>
+						<p>
+							Keep quick colored notes right below your goals, like sticky notes on a desk.
+							When a note grows longer, switch to the Notes tab for nested folders, a clean rich-text editor, and one-click Markdown export.
+						</p>
+						<p>
+							Your account stays signed in across the web app and the desktop client.
+							Turn on an optional 4-digit passcode to lock the screen between sessions without signing out, so private notes stay out of sight.
+						</p>
+						<p>
+							if d.AllowSignup {
+								Goaler is free and open source under Apache 2.0. Create an account here, or run your own server with one Docker command.
+							} else {
+								Goaler is free and open source under Apache 2.0. Run your own server with one Docker command, or use this instance when sign-ups open.
+							}
+						</p>
+						<div class="home-actions">
+							if d.SignedIn {
+								<a class="btn-primary" href="/">Open Goaler</a>
+							} else if d.AllowSignup {
+								<a class="btn-primary" href="/signup">Create account</a>
+							} else {
+								<a class="btn-primary" href="/login">Sign in</a>
+							}
+							<a class="btn-secondary" href="#self-host">Run your own server</a>
+						</div>
+					</div>
+					<div class="home-preview" aria-label="Goaler interface preview">
+						<div class="preview-bar">
+							<span class="preview-brand">Goaler</span>
+							<div class="preview-tabs" aria-hidden="true">
+								<span class="preview-tab active">Todo</span>
+								<span class="preview-tab">Notes</span>
+							</div>
+							<span class="preview-points">
+								@icon("star")
+								<span>145</span>
+							</span>
+						</div>
+						<div class="preview-content">
+							<div class="preview-goals">
+								<div class="preview-goal">
+									<span class="preview-tick"></span>
+									<span class="preview-goal-title">Read 20 pages</span>
+									<span class="meta">daily</span>
+									<span class="meta pts">+15</span>
+								</div>
+								<div class="preview-goal">
+									<span class="preview-tick plus">+</span>
+									<span class="preview-goal-title">Drink a glass of water</span>
+									<span class="meta count">×3</span>
+									<span class="meta pts">+5</span>
+								</div>
+								<div class="preview-goal">
+									<span class="preview-tick"></span>
+									<span class="preview-goal-title">Weekly review</span>
+									<span class="meta">weekly</span>
+									<span class="meta pts">+30</span>
+								</div>
+								<hr/>
+								<div class="preview-goal done">
+									<span class="preview-tick checked">
+										<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="#202124" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg>
+									</span>
+									<span class="preview-goal-title">Morning walk</span>
+									<span class="meta">daily</span>
+									<span class="meta pts">+20</span>
+								</div>
+								<div class="preview-goal done">
+									<span class="preview-tick checked">
+										<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="#202124" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"></path></svg>
+									</span>
+									<span class="preview-goal-title">Ship multi-user auth</span>
+									<span class="meta pts">+50</span>
+								</div>
+							</div>
+							<div class="preview-notes">
+								<article class="preview-note c-yellow">
+									<h3>Weekend errands</h3>
+									<p>Coffee beans, USB-C cable, return library book</p>
+								</article>
+								<article class="preview-note c-green">
+									<h3>Docs folder</h3>
+									<p>Project notes stay synced in the Notes tab and export straight to .md.</p>
+								</article>
+							</div>
+						</div>
+					</div>
+				</section>
+				<section id="features" class="home-section">
+					<h2>How it works</h2>
+					<div class="home-grid">
+						<div class="home-feature">
+							<h3>Goals and points</h3>
+							<p>
+								Four goal types: one-time, daily, weekly, and repeatable.
+								Each completion stores its own point snapshot, so changing a goal's value later does not rewrite past history.
+							</p>
+						</div>
+						<div class="home-feature">
+							<h3>Sticky notes and long docs</h3>
+							<p>
+								Pin quick colored cards right under your checklist.
+								Use the Notes tab for longer writing with nested folders, drag-and-drop organization, autosave, and Markdown export.
+							</p>
+						</div>
+						<div class="home-feature">
+							<h3>Web and desktop, synced</h3>
+							<p>
+								The desktop app connects directly to your Goaler server instead of trapping notes on one machine.
+								Add an optional 4-digit passcode for a quick lock screen on shared devices.
+							</p>
+						</div>
+					</div>
+				</section>
+				<section id="self-host" class="home-section">
+					<h2>Run your own server</h2>
+					<p class="home-section-lead">
+						Everything lives in one SQLite file. No Redis, no external database, no mail server required.
+					</p>
+					<pre class="home-code"><code>docker run -d --name goaler -p 8080:8080 \
+  -v goaler-data:/data \
+  -e GOALER_ALLOW_SIGNUP=true \
+  goaler:latest</code></pre>
+					<p class="home-section-note">
+						Point the desktop client at your server URL and sign in with the same account.
+						if d.GitHubURL != "" {
+							<span> </span><a href={ templ.SafeURL(d.GitHubURL) } target="_blank" rel="noopener noreferrer">Source code and Docker Compose setup on GitHub</a>.
+						}
+					</p>
+				</section>
+			</main>
+			<footer class="home-footer">
+				<div class="home-footer-inner">
+					<span>Goaler</span>
+					<span class="home-footer-links">
+						if d.GitHubURL != "" {
+							<a href={ templ.SafeURL(d.GitHubURL) } target="_blank" rel="noopener noreferrer">GitHub</a>
+						}
+						<a href="/login">Sign in</a>
+						if d.AllowSignup {
+							<a href="/signup">Create account</a>
+						}
+					</span>
+				</div>
+			</footer>
+		</body>
+	</html>
+}

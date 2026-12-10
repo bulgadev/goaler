@@ -1,0 +1,86 @@
+package views
+
+import "goaler/internal/store"
+
+templ NotesGrid(notes []*store.Note) {
+	<section id="notes" class="notes">
+		for _, n := range notes {
+			@noteCard(n)
+		}
+	</section>
+}
+
+templ noteCard(n *store.Note) {
+	<article
+		class={ "note", "c-" + n.Color, templ.KV("pinned", n.Pinned) }
+		data-note-id={ i64toa(n.ID) }
+		hx-get={ noteURL(n, "/edit") }
+		hx-target="#modal"
+		hx-trigger="click[!event.target.closest('.pin')]"
+	>
+		<button
+			class="pin"
+			aria-label="Pin"
+			aria-pressed={ boolStr(n.Pinned) }
+			hx-post={ noteURL(n, "/pin") }
+			hx-target="#notes"
+			hx-swap="outerHTML"
+		>
+			@icon("pin")
+		</button>
+		if n.Title != "" {
+			<h3>{ n.Title }</h3>
+		}
+		if n.Body != "" {
+			<p>{ n.Body }</p>
+		}
+	</article>
+}
+
+// NoteDialog is the create (n == nil) / edit popup, laid out like Keep's editor.
+templ NoteDialog(n *store.Note) {
+	<form
+		class="sheet note-sheet"
+		if n == nil {
+			hx-post="/notes"
+		} else {
+			hx-put={ noteURL(n, "") }
+		}
+		hx-target="#notes"
+		hx-swap="outerHTML"
+		hx-trigger="submit, keydown[(ctrlKey||metaKey)&&key=='Enter']"
+	>
+		<input
+			class="sheet-title"
+			name="title"
+			placeholder="Title"
+			autocomplete="off"
+			if n != nil {
+				value={ n.Title }
+			}
+		/>
+		<textarea name="body" placeholder="Note" rows="3" autofocus>{ noteBody(n) }</textarea>
+		<div class="sheet-bar">
+			<div class="swatches" role="radiogroup" aria-label="Color">
+				for _, c := range store.NoteColors {
+					<label class={ "swatch", "c-" + c } title={ c }>
+						<input
+							type="radio"
+							name="color"
+							value={ c }
+							aria-label={ c }
+							checked?={ (n == nil && c == "default") || (n != nil && n.Color == c) }
+						/>
+					</label>
+				}
+			</div>
+			<span class="grow"></span>
+			if n != nil {
+				<button type="button" class="icon-btn" aria-label="Delete" title="Delete" hx-delete={ noteURL(n, "") } hx-target="#notes" hx-swap="outerHTML">
+					@icon("trash")
+				</button>
+			}
+			<button type="submit" class="text-btn">Close</button>
+		</div>
+	</form>
+}

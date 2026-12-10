@@ -1,0 +1,85 @@
+package views
+
+import "goaler/internal/store"
+
+templ head(title string) {
+	<head>
+		<meta charset="utf-8"/>
+		<meta name="viewport" content="width=device-width, initial-scale=1"/>
+		<title>{ title }</title>
+		<meta name="robots" content="noindex, nofollow"/>
+		<link rel="icon" href="/static/icon.svg"/>
+		<link rel="stylesheet" href="/static/app.css"/>
+		<script src="/static/htmx.min.js"></script>
+	</head>
+}
+
+templ topBar(active string, p store.Points) {
+	<header class="bar bar-tabs">
+		<a class="brand" href="/">Goaler</a>
+		<nav class="tabs" aria-label="Views">
+			<a
+				class={ "tab", templ.KV("active", active == "todo") }
+				href="/"
+				if active == "todo" {
+					aria-current="page"
+				}
+			>Todo</a>
+			<a
+				class={ "tab", templ.KV("active", active == "docs") }
+				href="/docs"
+				if active == "docs" {
+					aria-current="page"
+				}
+			>Notes</a>
+		</nav>
+		<div class="bar-right">
+			@Points(p, false)
+		</div>
+	</header>
+}
+
+templ Page(p store.Points, goals []*store.Goal, notes []*store.Note) {
+	<!DOCTYPE html>
+	<html lang="en">
+		@head("Goaler")
+		<body>
+			@topBar("todo", p)
+			<main>
+				@GoalList(goals)
+				@NotesGrid(notes)
+			</main>
+			<a class="corner-btn" href="/settings" aria-label="Settings" title="Settings">
+				@icon("gear")
+			</a>
+			<div class="fab-wrap">
+				<div class="fab-menu" role="menu">
+					<button role="menuitem" hx-get="/notes/new" hx-target="#modal">
+						@icon("note")
+						Note
+					</button>
+					<button role="menuitem" hx-get="/goals/new" hx-target="#modal">
+						@icon("goal")
+						Goal
+					</button>
+				</div>
+				<button class="fab" aria-label="New" aria-haspopup="menu" aria-expanded="false">
+					@icon("plus")
+				</button>
+			</div>
+			<dialog id="modal"></dialog>
+			<script src="/static/app.js"></script>
+		</body>
+	</html>
+}
+
+// Points is the score in the top bar. With oob=true it rides along
+// out-of-band with any response that changes completions.
+templ Points(p store.Points, oob bool) {
+	<div id="points" class="points" title="Points" if oob {
+		hx-swap-oob="true"
+	}>
+		@icon("star")
+		<span>{ itoa(p.Total) }</span>
+	</div>
+}

@@ -1,0 +1,19 @@
+services:
+  goaler:
+    build: .
+    image: goaler:local
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:8080"
+    environment:
+      GOALER_ADDR: ":8080"
+      GOALER_DB: "/data/goaler.db"
+      GOALER_ALLOW_SIGNUP: "true"
+      GOALER_TRUST_PROXY: "true"
+      # Set your public URL for canonical links, sitemap.xml, and Secure cookies:
+      # GOALER_PUBLIC_URL: "https://goaler.example.com"
+    volumes:
+      - goaler-data:/data
+
+volumes:
+  goaler-data:

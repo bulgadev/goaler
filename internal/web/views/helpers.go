@@ -1,0 +1,91 @@
+package views
+
+import (
+	"fmt"
+	"strings"
+
+	"goaler/internal/store"
+)
+
+func goalURL(g *store.Goal, suffix string) string { return fmt.Sprintf("/goals/%d%s", g.ID, suffix) }
+func noteURL(n *store.Note, suffix string) string { return fmt.Sprintf("/notes/%d%s", n.ID, suffix) }
+func docURL(d *store.Doc, suffix string) string   { return fmt.Sprintf("/docs/%d%s", d.ID, suffix) }
+func itoa(i int) string                           { return fmt.Sprint(i) }
+func i64toa(i int64) string                       { return fmt.Sprint(i) }
+
+func docTitle(d *store.Doc) string {
+	if d == nil || strings.TrimSpace(d.Title) == "" {
+		return "Untitled"
+	}
+	return d.Title
+}
+
+func docSnippet(d *store.Doc) string {
+	if d == nil {
+		return ""
+	}
+	plain := store.PlainText(d.Content)
+	runes := []rune(plain)
+	if len(runes) > 72 {
+		return string(runes[:72]) + "…"
+	}
+	return plain
+}
+
+func docInFolder(d *store.Doc, folderID int64) bool {
+	return d != nil && d.FolderID != nil && *d.FolderID == folderID
+}
+
+func activeDocID(d *store.Doc) int64 {
+	if d == nil {
+		return 0
+	}
+	return d.ID
+}
+
+func depthStyle(depth int) string {
+	return fmt.Sprintf("--depth:%d", depth)
+}
+
+func docFilename(d *store.Doc) string {
+	if d == nil {
+		return "untitled.md"
+	}
+	return store.DocFilename(d.Title)
+}
+
+// splitDone separates open goals from those done in the current period.
+func splitDone(goals []*store.Goal) (open, done []*store.Goal) {
+	for _, g := range goals {
+		if g.Done {
+			done = append(done, g)
+		} else {
+			open = append(open, g)
+		}
+	}
+	return
+}
+
+func open(goals []*store.Goal) []*store.Goal { o, _ := splitDone(goals); return o }
+func done(goals []*store.Goal) []*store.Goal { _, d := splitDone(goals); return d }
+
+func boolStr(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
+}
+
+func noteBody(n *store.Note) string {
+	if n == nil {
+		return ""
+	}
+	return n.Body
+}
+
+// pinKeys is the phone keypad layout: digit and the letters under it.
+var pinKeys = []struct{ D, L string }{
+	{"1", ""}, {"2", "ABC"}, {"3", "DEF"},
+	{"4", "GHI"}, {"5", "JKL"}, {"6", "MNO"},
+	{"7", "PQRS"}, {"8", "TUV"}, {"9", "WXYZ"},
+}

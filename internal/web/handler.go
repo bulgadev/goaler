@@ -1,0 +1,480 @@
+// Package web serves the Goaler UI (templ + htmx), multi-user authentication,
+// optional per-user 4-digit passcode lock, and the public homepage.
+package web
+
+import (
+	"context"
+	"embed"
+	"errors"
+	"io/fs"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+
+	"github.com/a-h/templ"
+
+	"goaler/internal/auth"
+	"goaler/internal/store"
+	"goaler/internal/web/views"
+)
+
+//go:embed static
+var staticFS embed.FS
+
+const (
+	sessionCookie = "goaler_session"
+	pinCookie     = "goaler_pin"
+	maxBodyBytes  = 2 << 20 // 2 MiB max per form/doc write
+)
+
+type ctxKey int
+
+const userCtxKey ctxKey = 1
+
+type handler struct {
+	s           *store.Store
+	auth        *auth.Service
+	allowSignup bool
+	publicURL   string
+	githubURL   string
+	trustProxy  bool
+	saveDialog  func(filename string, data []byte) (saved bool, err error)
+}
+
+type Option func(*handler)
+
+// WithAllowSignup controls whether new accounts can be created via /signup.
+func WithAllowSignup(allow bool) Option {
+	return func(h *handler) { h.allowSignup = allow }
+}
+
+// WithPublicURL sets the canonical base URL (e.g. "https://goaler.bulgaaw.com")
+// used for SEO tags, sitemap.xml, and Secure cookie hints.
+func WithPublicURL(u string) Option {
+	return func(h *handler) { h.publicURL = strings.TrimRight(strings.TrimSpace(u), "/") }
+}
+
+// WithGitHubURL sets the repository link shown on the homepage.
+func WithGitHubURL(u string) Option {
+	return func(h *handler) { h.githubURL = strings.TrimSpace(u) }
+}
+
+// WithTrustProxy enables reading CF-Connecting-IP / X-Forwarded-For / X-Forwarded-Proto.
+func WithTrustProxy(trust bool) Option {
+	return func(h *handler) { h.trustProxy = trust }
+}
+
+// WithSaveDialog plugs in an OS Save File dialog when running embedded.
+func WithSaveDialog(fn func(filename string, data []byte) (saved bool, err error)) Option {
+	return func(h *handler) { h.saveDialog = fn }
+}
+
+func NewHandler(s *store.Store, opts ...Option) http.Handler {
+	h := &handler{
+		s:           s,
+		auth:        auth.New(s),
+		allowSignup: true,
+		githubURL:   "https://github.com/bulgadev/goaler",
+	}
+	for _, o := range opts {
+		o(h)
+	}
+	mux := http.NewServeMux()
+
+	static, _ := fs.Sub(staticFS, "static")
+	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
+
+	h.routesSEO(mux)
+	h.routesAuth(mux)
+
+	mux.HandleFunc("GET /{$}", h.root)
+	mux.HandleFunc("GET /home", h.homePage)
+
+	mux.HandleFunc("GET /goals/new", h.goalNew)
+	mux.HandleFunc("GET /goals/{id}/edit", h.goalEdit)
+	mux.HandleFunc("POST /goals", h.createGoal)
+	mux.HandleFunc("PUT /goals/{id}", h.updateGoal)
+	mux.HandleFunc("DELETE /goals/{id}", h.deleteGoal)
+	mux.HandleFunc("POST /goals/{id}/toggle", h.goalAction((*store.UserStore).Toggle))
+	mux.HandleFunc("POST /goals/{id}/complete", h.goalAction((*store.UserStore).Complete))
+	mux.HandleFunc("POST /goals/{id}/undo", h.goalAction((*store.UserStore).Undo))
+
+	mux.HandleFunc("GET /notes/new", h.noteNew)
+	mux.HandleFunc("GET /notes/{id}/edit", h.noteEdit)
+	mux.HandleFunc("POST /notes", h.createNote)
+	mux.HandleFunc("PUT /notes/{id}", h.updateNote)
+	mux.HandleFunc("POST /notes/{id}/pin", h.pinNote)
+	mux.HandleFunc("DELETE /notes/{id}", h.deleteNote)
+
+	h.routesDocs(mux)
+	h.routesSettings(mux)
+
+	// Security headers -> body limit -> cross-origin check -> auth & PIN gate.
+	return h.securityHeaders(h.limitBody(http.NewCrossOriginProtection().Handler(h.gate(mux))))
+}
+
+// ---- middleware & helpers ----
+
+func (h *handler) securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "same-origin")
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (h *handler) limitBody(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil && (r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch) {
+			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func currentUser(r *http.Request) *store.User {
+	u, _ := r.Context().Value(userCtxKey).(*store.User)
+	return u
+}
+
+func withUser(r *http.Request, u *store.User) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), userCtxKey, u))
+}
+
+func (h *handler) userStore(r *http.Request) *store.UserStore {
+	u := currentUser(r)
+	return h.s.ForUser(u.ID, u.Timezone)
+}
+
+func isDesktopRequest(r *http.Request) bool {
+	return r.Header.Get("X-Goaler-Desktop") == "1"
+}
+
+func desktopServerURL(r *http.Request) string {
+	return strings.TrimSpace(r.Header.Get("X-Goaler-Server"))
+}
+
+func (h *handler) isHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if h.trustProxy && strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		return true
+	}
+	return strings.HasPrefix(h.publicURL, "https://") && !strings.HasPrefix(r.Host, "localhost") && !strings.HasPrefix(r.Host, "127.0.0.1")
+}
+
+func (h *handler) clientIP(r *http.Request) string {
+	if h.trustProxy {
+		if ip := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); ip != "" {
+			return ip
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			if first, _, ok := strings.Cut(xff, ","); ok {
+				return strings.TrimSpace(first)
+			}
+			return xff
+		}
+	}
+	host := r.RemoteAddr
+	if i := strings.LastIndex(host, ":"); i > 0 {
+		return host[:i]
+	}
+	return host
+}
+
+func render(w http.ResponseWriter, r *http.Request, cs ...templ.Component) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	for _, c := range cs {
+		if err := c.Render(r.Context(), w); err != nil {
+			log.Printf("render %s %s: %v", r.Method, r.URL.Path, err)
+			return
+		}
+	}
+}
+
+// closeModal tells the page (via htmx) to close the popup after a save.
+func closeModal(w http.ResponseWriter) { w.Header().Set("HX-Trigger", "closeModal") }
+
+func fail(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	var maxErr *http.MaxBytesError
+	if errors.As(err, &maxErr) {
+		http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+		return
+	}
+	log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
+	http.Error(w, "internal error", http.StatusInternalServerError)
+}
+
+func pathID(r *http.Request) (int64, error) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		return 0, store.ErrNotFound
+	}
+	return id, nil
+}
+
+type goalInput struct {
+	title  string
+	kind   store.Kind
+	points int
+}
+
+func parseGoal(r *http.Request) (goalInput, bool) {
+	in := goalInput{
+		title: strings.TrimSpace(r.FormValue("title")),
+		kind:  store.Kind(r.FormValue("kind")),
+	}
+	p, err := strconv.Atoi(r.FormValue("points"))
+	if err != nil {
+		p = 10
+	}
+	in.points = min(max(p, 0), 10000)
+	return in, in.title != "" && in.kind.Valid()
+}
+
+// renderGoals re-renders the whole goal list plus the points badge (OOB).
+func (h *handler) renderGoals(w http.ResponseWriter, r *http.Request) {
+	us := h.userStore(r)
+	goals, err := us.Goals()
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	pts, err := us.Points()
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	render(w, r, views.GoalList(goals), views.Points(pts, true))
+}
+
+func (h *handler) renderNotes(w http.ResponseWriter, r *http.Request) {
+	notes, err := h.userStore(r).Notes()
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	render(w, r, views.NotesGrid(notes))
+}
+
+// ---- root & homepage ----
+
+func (h *handler) root(w http.ResponseWriter, r *http.Request) {
+	if currentUser(r) == nil {
+		if isDesktopRequest(r) {
+			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			return
+		}
+		h.homePage(w, r)
+		return
+	}
+	h.index(w, r)
+}
+
+func (h *handler) homePage(w http.ResponseWriter, r *http.Request) {
+	render(w, r, views.HomePage(views.HomeData{
+		PublicURL:   h.publicURL,
+		GitHubURL:   h.githubURL,
+		AllowSignup: h.allowSignup,
+		SignedIn:    currentUser(r) != nil,
+	}))
+}
+
+func (h *handler) index(w http.ResponseWriter, r *http.Request) {
+	us := h.userStore(r)
+	goals, err := us.Goals()
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	notes, err := us.Notes()
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	pts, err := us.Points()
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	render(w, r, views.Page(pts, goals, notes))
+}
+
+// ---- goals ----
+
+func (h *handler) createGoal(w http.ResponseWriter, r *http.Request) {
+	in, ok := parseGoal(r)
+	if !ok {
+		http.Error(w, "title and valid kind required", http.StatusBadRequest)
+		return
+	}
+	if _, err := h.userStore(r).CreateGoal(in.title, in.kind, in.points); err != nil {
+		fail(w, r, err)
+		return
+	}
+	closeModal(w)
+	h.renderGoals(w, r)
+}
+
+func (h *handler) goalNew(w http.ResponseWriter, r *http.Request) {
+	render(w, r, views.GoalDialog(nil))
+}
+
+func (h *handler) goalEdit(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	g, err := h.userStore(r).Goal(id)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	render(w, r, views.GoalDialog(g))
+}
+
+func (h *handler) updateGoal(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	in, ok := parseGoal(r)
+	if !ok {
+		http.Error(w, "title and valid kind required", http.StatusBadRequest)
+		return
+	}
+	if _, err := h.userStore(r).UpdateGoal(id, in.title, in.kind, in.points); err != nil {
+		fail(w, r, err)
+		return
+	}
+	closeModal(w)
+	h.renderGoals(w, r)
+}
+
+func (h *handler) deleteGoal(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	if err := h.userStore(r).DeleteGoal(id); err != nil {
+		fail(w, r, err)
+		return
+	}
+	closeModal(w)
+	h.renderGoals(w, r)
+}
+
+func (h *handler) goalAction(action func(*store.UserStore, int64) (*store.Goal, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		id, err := pathID(r)
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
+		if _, err := action(h.userStore(r), id); err != nil {
+			fail(w, r, err)
+			return
+		}
+		h.renderGoals(w, r)
+	}
+}
+
+// ---- notes ----
+
+func noteForm(r *http.Request) (title, body, color string) {
+	return strings.TrimSpace(r.FormValue("title")),
+		strings.TrimRight(r.FormValue("body"), " \t\r\n"),
+		r.FormValue("color")
+}
+
+func (h *handler) createNote(w http.ResponseWriter, r *http.Request) {
+	title, body, color := noteForm(r)
+	if title == "" && strings.TrimSpace(body) == "" {
+		closeModal(w)
+		w.WriteHeader(http.StatusNoContent) // nothing to save; htmx leaves the grid alone
+		return
+	}
+	if _, err := h.userStore(r).CreateNote(title, body, color); err != nil {
+		fail(w, r, err)
+		return
+	}
+	closeModal(w)
+	h.renderNotes(w, r)
+}
+
+func (h *handler) noteNew(w http.ResponseWriter, r *http.Request) {
+	render(w, r, views.NoteDialog(nil))
+}
+
+func (h *handler) noteEdit(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	n, err := h.userStore(r).Note(id)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	render(w, r, views.NoteDialog(n))
+}
+
+func (h *handler) updateNote(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	title, body, color := noteForm(r)
+	us := h.userStore(r)
+	if title == "" && strings.TrimSpace(body) == "" {
+		// Keep-style: emptying a note deletes it.
+		err = us.DeleteNote(id)
+	} else {
+		_, err = us.UpdateNote(id, title, body, color)
+	}
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	closeModal(w)
+	h.renderNotes(w, r)
+}
+
+func (h *handler) pinNote(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	if _, err := h.userStore(r).TogglePin(id); err != nil {
+		fail(w, r, err)
+		return
+	}
+	h.renderNotes(w, r)
+}
+
+func (h *handler) deleteNote(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	if err := h.userStore(r).DeleteNote(id); err != nil {
+		fail(w, r, err)
+		return
+	}
+	closeModal(w)
+	h.renderNotes(w, r)
+}

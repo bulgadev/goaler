@@ -1,0 +1,90 @@
+package views
+
+templ AuthPage(d AuthPageData) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			if d.Mode == "signup" {
+				<title>Create account · Goaler</title>
+			} else {
+				<title>Sign in · Goaler</title>
+			}
+			<meta name="robots" content="noindex, nofollow"/>
+			<link rel="icon" href="/static/icon.svg"/>
+			<link rel="stylesheet" href="/static/app.css"/>
+		</head>
+		<body class="auth-body">
+			<main class="auth-wrap">
+				<div class="auth-card">
+					<a class="auth-head" href="/">
+						<img src="/static/icon.svg" alt="" width="36" height="36"/>
+						<span>Goaler</span>
+					</a>
+					if d.Mode == "signup" {
+						<h1>Create account</h1>
+						if !d.AllowSignup {
+							<p class="auth-notice">Sign-ups are currently closed on this server.</p>
+							<p class="auth-foot">Already have an account? <a href="/login">Sign in</a></p>
+						} else {
+							if d.Error != "" {
+								<p class="auth-error" role="alert">{ d.Error }</p>
+							}
+							<form method="post" action="/signup" class="auth-form">
+								<input type="hidden" name="timezone" id="tz-input" value="UTC"/>
+								<label class="field">
+									<span>Username</span>
+									<input type="text" name="username" value={ d.Username } required autofocus autocomplete="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9_-]{2,31}"/>
+								</label>
+								<label class="field">
+									<span>Password</span>
+									<input type="password" name="password" required autocomplete="new-password" minlength="8" maxlength="72"/>
+								</label>
+								<label class="field">
+									<span>Email <small>(optional)</small></span>
+									<input type="email" name="email" value={ d.Email } autocomplete="email" placeholder="You can add this later"/>
+								</label>
+								<button type="submit" class="btn-primary auth-submit">Create account</button>
+							</form>
+							<p class="auth-foot">Already have an account? <a href="/login">Sign in</a></p>
+						}
+					} else {
+						<h1>Sign in</h1>
+						if d.Error != "" {
+							<p class="auth-error" role="alert">{ d.Error }</p>
+						}
+						<form method="post" action="/login" class="auth-form">
+							<input type="hidden" name="timezone" id="tz-input" value=""/>
+							<label class="field">
+								<span>Username</span>
+								<input type="text" name="username" value={ d.Username } required autofocus autocomplete="username"/>
+							</label>
+							<label class="field">
+								<span>Password</span>
+								<input type="password" name="password" required autocomplete="current-password"/>
+							</label>
+							<button type="submit" class="btn-primary auth-submit">Sign in</button>
+						</form>
+						if d.AllowSignup {
+							<p class="auth-foot">No account yet? <a href="/signup">Create one</a></p>
+						}
+					}
+					if d.Desktop {
+						<div class="auth-server">
+							<span>Server: <code>{ d.ServerURL }</code></span>
+							<a href="/_desktop/server">Change</a>
+						</div>
+					}
+				</div>
+			</main>
+			<script>
+				try {
+					var tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+					var el = document.getElementById('tz-input');
+					if (tz && el) el.value = tz;
+				} catch (e) {}
+			</script>
+		</body>
+	</html>
+}
