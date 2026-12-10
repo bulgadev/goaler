@@ -59,6 +59,13 @@ func TestHomepageAndSEO(t *testing.T) {
 		t.Fatal("GET / missing JSON-LD")
 	}
 
+	// Anonymous HEAD / also succeeds (health monitors / SEO crawlers).
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("HEAD", "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HEAD / status=%d", rec.Code)
+	}
+
 	// Desktop anonymous GET / redirects straight to /login.
 	req := httptest.NewRequest("GET", "/", nil)
 	req.Header.Set("X-Goaler-Desktop", "1")

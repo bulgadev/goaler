@@ -50,7 +50,7 @@ func (h *handler) gate(next http.Handler) http.Handler {
 		u := currentUser(r)
 		if u == nil {
 			// Anonymous visitors on "/" see the public homepage (or /login on desktop).
-			if p == "/" && r.Method == http.MethodGet {
+			if p == "/" && (r.Method == http.MethodGet || r.Method == http.MethodHead) {
 				next.ServeHTTP(w, r)
 				return
 			}
