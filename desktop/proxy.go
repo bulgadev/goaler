@@ -31,6 +31,7 @@ type clientConfig struct {
 type desktopProxy struct {
 	cfgPath    string
 	client     *http.Client
+	csrf       *http.CrossOriginProtection
 	saveDialog func(filename string, data []byte) (saved bool, err error)
 
 	mu           sync.RWMutex
@@ -48,6 +49,7 @@ func newDesktopProxy(cfgPath string, envServer string, saveDialog func(string, [
 				return http.ErrUseLastResponse
 			},
 		},
+		csrf:       newDesktopCSRF(),
 		saveDialog: saveDialog,
 		serverURL:  defaultServerURL,
 	}
@@ -121,7 +123,23 @@ func (p *desktopProxy) saveConfigLocked() error {
 	return os.Rename(tmp, p.cfgPath)
 }
 
+// newDesktopCSRF rejects cross-site browser requests to the proxy. Under
+// `wails dev` the proxy is also reachable at http://localhost:34115, where any
+// website could otherwise POST through it with the stored session (the proxy
+// rewrites Origin / Sec-Fetch-Site upstream, so the server cannot tell).
+func newDesktopCSRF() *http.CrossOriginProtection {
+	c := http.NewCrossOriginProtection()
+	for _, o := range []string{"wails://wails", "http://wails.localhost", "https://wails.localhost"} {
+		_ = c.AddTrustedOrigin(o)
+	}
+	return c
+}
+
 func (p *desktopProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if err := p.csrf.Check(r); err != nil {
+		http.Error(w, "cross-origin request rejected", http.StatusForbidden)
+		return
+	}
 	if r.URL.Path == "/_desktop/server" {
 		if r.Method == http.MethodPost {
 			p.handleServerSave(w, r)

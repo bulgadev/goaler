@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -39,7 +40,6 @@ type handler struct {
 	publicURL   string
 	githubURL   string
 	trustProxy  bool
-	saveDialog  func(filename string, data []byte) (saved bool, err error)
 }
 
 type Option func(*handler)
@@ -60,14 +60,9 @@ func WithGitHubURL(u string) Option {
 	return func(h *handler) { h.githubURL = strings.TrimSpace(u) }
 }
 
-// WithTrustProxy enables reading CF-Connecting-IP / X-Forwarded-For / X-Forwarded-Proto.
+// WithTrustProxy enables reading X-Forwarded-For / CF-Connecting-IP / X-Forwarded-Proto.
 func WithTrustProxy(trust bool) Option {
 	return func(h *handler) { h.trustProxy = trust }
-}
-
-// WithSaveDialog plugs in an OS Save File dialog when running embedded.
-func WithSaveDialog(fn func(filename string, data []byte) (saved bool, err error)) Option {
-	return func(h *handler) { h.saveDialog = fn }
 }
 
 func NewHandler(s *store.Store, opts ...Option) http.Handler {
@@ -116,11 +111,19 @@ func NewHandler(s *store.Store, opts ...Option) http.Handler {
 
 // ---- middleware & helpers ----
 
+// contentSecurityPolicy allows only same-origin scripts (no inline scripts, no
+// eval: htmx runs with allowEval=false). Inline style attributes stay allowed
+// for templ-generated indentation and htmx's indicator styles.
+const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'self'; " +
+	"frame-ancestors 'none'; form-action 'self'"
+
 func (h *handler) securityHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "same-origin")
+		w.Header().Set("Content-Security-Policy", contentSecurityPolicy)
 		next.ServeHTTP(w, r)
 	})
 }
@@ -166,23 +169,47 @@ func (h *handler) isHTTPS(r *http.Request) bool {
 	return strings.HasPrefix(h.publicURL, "https://") && !strings.HasPrefix(r.Host, "localhost") && !strings.HasPrefix(r.Host, "127.0.0.1")
 }
 
+// clientIP returns the address used for rate limiting. With -trust-proxy it
+// takes the rightmost X-Forwarded-For entry, i.e. the hop appended by the
+// trusted reverse proxy (Cloudflare included); entries to its left are
+// client-controlled and trivially spoofed. CF-Connecting-IP is only consulted
+// when no X-Forwarded-For is present (e.g. a bare Cloudflare Tunnel).
 func (h *handler) clientIP(r *http.Request) string {
 	if h.trustProxy {
-		if ip := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); ip != "" {
+		if ip := rightmostForwardedFor(r.Header.Values("X-Forwarded-For")); ip != "" {
 			return ip
 		}
-		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			if first, _, ok := strings.Cut(xff, ","); ok {
-				return strings.TrimSpace(first)
-			}
-			return xff
+		if ip := strings.TrimSpace(r.Header.Get("CF-Connecting-IP")); net.ParseIP(ip) != nil {
+			return ip
 		}
 	}
-	host := r.RemoteAddr
-	if i := strings.LastIndex(host, ":"); i > 0 {
-		return host[:i]
+	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
+		return host
 	}
-	return host
+	return r.RemoteAddr
+}
+
+// rightmostForwardedFor returns the last non-empty X-Forwarded-For hop across
+// all header lines, or "" if it is not a valid IP.
+func rightmostForwardedFor(values []string) string {
+	for i := len(values) - 1; i >= 0; i-- {
+		parts := strings.Split(values[i], ",")
+		for j := len(parts) - 1; j >= 0; j-- {
+			hop := strings.TrimSpace(parts[j])
+			if hop == "" {
+				continue
+			}
+			if host, _, err := net.SplitHostPort(hop); err == nil {
+				hop = host
+			}
+			hop = strings.Trim(hop, "[]")
+			if net.ParseIP(hop) == nil {
+				return ""
+			}
+			return hop
+		}
+	}
+	return ""
 }
 
 func render(w http.ResponseWriter, r *http.Request, cs ...templ.Component) {

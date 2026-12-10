@@ -2,7 +2,10 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -481,5 +484,174 @@ func TestHTMLToMarkdown(t *testing.T) {
 	}
 	if fn := DocFilename("   "); fn != "untitled.md" {
 		t.Fatalf("DocFilename empty = %q", fn)
+	}
+}
+
+func runParallel(n int, fn func(i int)) {
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			fn(i)
+		}()
+	}
+	close(start)
+	wg.Wait()
+}
+
+func completionCount(t *testing.T, s *Store, goalID int64) int {
+	t.Helper()
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM completions WHERE goal_id=?`, goalID).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func TestConcurrentCompleteNeverPaysTwice(t *testing.T) {
+	root, s, _ := newTestStore(t)
+	daily, _ := s.CreateGoal("gym", KindDaily, 10)
+	once, _ := s.CreateGoal("ship", KindOnce, 50)
+
+	runParallel(40, func(i int) {
+		if _, err := s.Complete(daily.ID); err != nil {
+			t.Error(err)
+		}
+		// Mix Complete and Toggle on the once goal.
+		var err error
+		if i%2 == 0 {
+			_, err = s.Complete(once.ID)
+		} else {
+			_, err = s.Toggle(once.ID)
+		}
+		if err != nil {
+			t.Error(err)
+		}
+	})
+	if n := completionCount(t, root, daily.ID); n != 1 {
+		t.Fatalf("daily goal paid %d times, want 1", n)
+	}
+	if n := completionCount(t, root, once.ID); n > 1 {
+		t.Fatalf("once goal paid %d times, want at most 1", n)
+	}
+
+	// Pure concurrent toggles must also never stack completions.
+	weekly, _ := s.CreateGoal("call mom", KindWeekly, 20)
+	runParallel(31, func(int) {
+		if _, err := s.Toggle(weekly.ID); err != nil {
+			t.Error(err)
+		}
+	})
+	if n := completionCount(t, root, weekly.ID); n != 1 { // odd number of serialized toggles
+		t.Fatalf("weekly goal has %d completions after 31 toggles, want 1", n)
+	}
+
+	if _, err := s.Complete(999999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Complete(missing) = %v, want ErrNotFound", err)
+	}
+	if _, err := s.Toggle(999999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Toggle(missing) = %v, want ErrNotFound", err)
+	}
+}
+
+func TestUndoAfterSwitchingRepeatToDaily(t *testing.T) {
+	_, s, _ := newTestStore(t)
+	g, _ := s.CreateGoal("water", KindRepeat, 5)
+	for range 3 {
+		s.Complete(g.ID)
+	}
+	mustPoints(t, s, 15, 15)
+	g, err := s.UpdateGoal(g.ID, "water", KindDaily, 5)
+	if err != nil || !g.Done {
+		t.Fatalf("switched goal should show done: %+v %v", g, err)
+	}
+	g, err = s.Toggle(g.ID) // one click unchecks it
+	if err != nil || g.Done {
+		t.Fatalf("one toggle should uncheck: %+v %v", g, err)
+	}
+	mustPoints(t, s, 0, 0)
+}
+
+func TestConcurrentMoveFolderCannotCreateCycle(t *testing.T) {
+	_, s, _ := newTestStore(t)
+	for round := range 20 {
+		a, _ := s.CreateFolder("A", nil)
+		b, _ := s.CreateFolder("B", nil)
+		var errs [2]error
+		runParallel(2, func(i int) {
+			if i == 0 {
+				_, errs[0] = s.MoveFolder(a.ID, &b.ID)
+			} else {
+				_, errs[1] = s.MoveFolder(b.ID, &a.ID)
+			}
+		})
+		ok := 0
+		for _, err := range errs {
+			if err == nil {
+				ok++
+			} else if !errors.Is(err, ErrInvalidParent) {
+				t.Fatal(err)
+			}
+		}
+		if ok != 1 {
+			t.Fatalf("round %d: %d moves succeeded, want exactly 1", round, ok)
+		}
+		a, _ = s.Folder(a.ID)
+		b, _ = s.Folder(b.ID)
+		if a.ParentID != nil && b.ParentID != nil {
+			t.Fatalf("round %d: cycle created: A.parent=%d B.parent=%d", round, *a.ParentID, *b.ParentID)
+		}
+	}
+}
+
+func TestBuildFolderTreeSurvivesCycle(t *testing.T) {
+	id := func(v int64) *int64 { return &v }
+	folders := []*Folder{
+		{ID: 1, Name: "A", ParentID: id(2)},
+		{ID: 2, Name: "B", ParentID: id(1)}, // A <-> B cycle
+		{ID: 3, Name: "C", ParentID: id(1)}, // hangs off the cycle
+		{ID: 4, Name: "D"},
+		{ID: 5, Name: "Self", ParentID: id(5)},
+	}
+	docs := []*Doc{{ID: 10, FolderID: id(2)}, {ID: 11, FolderID: id(3)}, {ID: 12, FolderID: id(5)}, {ID: 13}}
+	roots, rootDocs := BuildFolderTree(folders, docs)
+
+	seen := map[int64]int{}
+	docTotal := 0
+	var walk func(ns []*FolderNode)
+	walk = func(ns []*FolderNode) {
+		for _, n := range ns {
+			seen[n.Folder.ID]++
+			docTotal += len(n.Docs)
+			walk(n.Children)
+		}
+	}
+	walk(roots)
+	for _, f := range folders {
+		if seen[f.ID] != 1 {
+			t.Fatalf("folder %d appears %d times, want 1 (seen=%v)", f.ID, seen[f.ID], seen)
+		}
+	}
+	if docTotal+len(rootDocs) != len(docs) {
+		t.Fatalf("docs dropped: %d in folders + %d at root, want %d", docTotal, len(rootDocs), len(docs))
+	}
+	if got := len(FlattenFolders(roots)); got != len(folders) {
+		t.Fatalf("FlattenFolders returned %d options, want %d", got, len(folders))
+	}
+}
+
+func TestMarkdownLinkDestinations(t *testing.T) {
+	got := HTMLToMarkdown("", `<p><a href="https://example.com/a b(c)">spaced</a> <a href="https://go.dev/x_y">plain</a> <a href="https://en.wikipedia.org/wiki/Go_(game)">wiki</a></p>`)
+	for _, want := range []string{
+		"[spaced](<https://example.com/a b(c)>)",
+		"[plain](https://go.dev/x_y)",
+		"[wiki](<https://en.wikipedia.org/wiki/Go_(game)>)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("markdown %q missing %q", got, want)
+		}
 	}
 }

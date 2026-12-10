@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"goaler/internal/auth"
@@ -42,6 +43,11 @@ func (h *handler) gate(next http.Handler) http.Handler {
 		}
 
 		p := r.URL.Path
+		// Private pages must never be stored by the browser or intermediaries
+		// (Back/Forward cache, shared proxies). Static assets stay cacheable.
+		if !strings.HasPrefix(p, "/static/") && (currentUser(r) != nil || !isPublicPath(p)) {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		if isPublicPath(p) {
 			next.ServeHTTP(w, r)
 			return
@@ -155,6 +161,7 @@ func (h *handler) loginSubmit(w http.ResponseWriter, r *http.Request) {
 	if wait > 0 {
 		mins := int(math.Ceil(wait.Minutes()))
 		msg := fmt.Sprintf("Too many failed attempts. Try again in %d minute(s).", max(mins, 1))
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
 		w.WriteHeader(http.StatusTooManyRequests)
 		render(w, r, views.AuthPage(views.AuthPageData{
 			Mode:        "login",
@@ -188,6 +195,8 @@ func (h *handler) loginSubmit(w http.ResponseWriter, r *http.Request) {
 		_, _ = h.s.UpdateUserProfile(u.ID, u.Email, tz)
 	}
 
+	// Never keep a pre-existing session alive next to the new one (session fixation).
+	h.revokeRequestSession(r)
 	tok, err := h.auth.NewLoginSession(u.ID)
 	if err != nil {
 		fail(w, r, err)
@@ -231,10 +240,30 @@ func (h *handler) signupSubmit(w http.ResponseWriter, r *http.Request) {
 	email := strings.TrimSpace(r.FormValue("email"))
 	tz := strings.TrimSpace(r.FormValue("timezone"))
 
+	release, wait := h.auth.ReserveSignup(h.clientIP(r))
+	if wait > 0 {
+		mins := max(int(math.Ceil(wait.Minutes())), 1)
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		w.WriteHeader(http.StatusTooManyRequests)
+		render(w, r, views.AuthPage(views.AuthPageData{
+			Mode:        "signup",
+			AllowSignup: h.allowSignup,
+			Username:    username,
+			Email:       email,
+			Error:       fmt.Sprintf("Too many accounts created from this network. Try again in %d minute(s).", mins),
+			Desktop:     isDesktopRequest(r),
+			ServerURL:   desktopServerURL(r),
+		}))
+		return
+	}
+
 	u, err := h.auth.Register(username, password, email, tz)
 	if err != nil {
 		msg := "Could not create account."
 		status := http.StatusBadRequest
+		if !errors.Is(err, store.ErrUsernameTaken) {
+			release() // rejected before creating anything; only real sign-ups and name probes count
+		}
 		switch {
 		case errors.Is(err, store.ErrUsernameTaken):
 			msg = "That username is already taken."
@@ -262,6 +291,7 @@ func (h *handler) signupSubmit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.revokeRequestSession(r)
 	tok, err := h.auth.NewLoginSession(u.ID)
 	if err != nil {
 		fail(w, r, err)
@@ -271,10 +301,15 @@ func (h *handler) signupSubmit(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/", http.StatusSeeOther)
 }
 
-func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
+// revokeRequestSession deletes the login session named by the request cookie, if any.
+func (h *handler) revokeRequestSession(r *http.Request) {
 	if c, err := r.Cookie(sessionCookie); err == nil && c.Value != "" {
 		_ = h.auth.DeleteLoginSession(c.Value)
 	}
+}
+
+func (h *handler) logout(w http.ResponseWriter, r *http.Request) {
+	h.revokeRequestSession(r)
 	h.clearPINCookie(w, r)
 	h.clearLoginCookie(w, r)
 	if isDesktopRequest(r) {

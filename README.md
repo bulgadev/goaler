@@ -46,7 +46,7 @@ Server flags and environment variables:
 | `-db` | `GOALER_DB` | `goaler.db` | SQLite database path |
 | `-allow-signup` | `GOALER_ALLOW_SIGNUP` | `true` | Allow account registration at `/signup` |
 | `-public-url` | `GOALER_PUBLIC_URL` | `""` | Canonical base URL for SEO tags and Secure cookies |
-| `-trust-proxy` | `GOALER_TRUST_PROXY` | `false` | Trust `X-Forwarded-Proto` and `CF-Connecting-IP` behind a reverse proxy or Cloudflare Tunnel |
+| `-trust-proxy` | `GOALER_TRUST_PROXY` | `false` | Behind a reverse proxy or Cloudflare Tunnel: trust `X-Forwarded-Proto` and use the rightmost `X-Forwarded-For` hop as the client IP (`CF-Connecting-IP` only when there is no `X-Forwarded-For`) |
 | `-github-url` | `GOALER_GITHUB_URL` | repo URL | GitHub link shown on the homepage |
 
 ### Admin commands

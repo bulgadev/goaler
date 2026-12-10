@@ -140,9 +140,28 @@ func (u *UserStore) RenameFolder(id int64, name string) (*Folder, error) {
 }
 
 // MoveFolder reparents a folder (nil parentID moves it to root), rejecting cycles.
+// The existence check, the ancestor walk and the update share one transaction,
+// so two concurrent moves (A under B, B under A) cannot create a cycle.
 func (u *UserStore) MoveFolder(id int64, parentID *int64) (*Folder, error) {
-	if _, err := u.Folder(id); err != nil {
-		return nil, err
+	tx, err := u.s.db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("move folder: %w", err)
+	}
+	defer tx.Rollback()
+
+	parentOf := func(fid int64) (sql.NullInt64, error) {
+		var p sql.NullInt64
+		err := tx.QueryRow(`SELECT parent_id FROM folders WHERE id=? AND user_id=?`, fid, u.userID).Scan(&p)
+		if errors.Is(err, sql.ErrNoRows) {
+			return p, ErrNotFound
+		}
+		return p, err
+	}
+	if _, err := parentOf(id); err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("move folder: %w", err)
 	}
 	if parentID != nil && *parentID > 0 {
 		if *parentID == id {
@@ -151,25 +170,28 @@ func (u *UserStore) MoveFolder(id int64, parentID *int64) (*Folder, error) {
 		// Walk up from parentID to ensure id is not an ancestor.
 		cur := *parentID
 		seen := map[int64]bool{id: true}
-		for cur > 0 {
+		for {
 			if seen[cur] {
 				return nil, ErrInvalidParent
 			}
 			seen[cur] = true
-			p, err := u.Folder(cur)
+			p, err := parentOf(cur)
 			if errors.Is(err, ErrNotFound) {
 				return nil, ErrInvalidParent
 			}
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("move folder: %w", err)
 			}
-			if p.ParentID == nil {
+			if !p.Valid || p.Int64 <= 0 {
 				break
 			}
-			cur = *p.ParentID
+			cur = p.Int64
 		}
 	}
-	if _, err := u.s.db.Exec(`UPDATE folders SET parent_id=? WHERE id=? AND user_id=?`, nullableID(parentID), id, u.userID); err != nil {
+	if _, err := tx.Exec(`UPDATE folders SET parent_id=? WHERE id=? AND user_id=?`, nullableID(parentID), id, u.userID); err != nil {
+		return nil, fmt.Errorf("move folder: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("move folder: %w", err)
 	}
 	return u.Folder(id)
@@ -228,18 +250,49 @@ func BuildFolderTree(folders []*Folder, docs []*Doc) (roots []*FolderNode, rootD
 		}
 		rootDocs = append(rootDocs, d)
 	}
+	// Depths and doc totals. visited guards against parent_id cycles already in
+	// the DB (no node is reachable from a root then): each unvisited node is
+	// promoted to a root and its edge from the cycle is cut, so every folder and
+	// doc still shows up and recursion always terminates.
+	visited := make(map[*FolderNode]bool, len(folders))
 	var compute func(n *FolderNode, depth int) int
 	compute = func(n *FolderNode, depth int) int {
+		visited[n] = true
 		n.Depth = depth
 		total := len(n.Docs)
+		kids := n.Children[:0]
 		for _, c := range n.Children {
+			if visited[c] {
+				continue // cycle edge: drop it
+			}
+			kids = append(kids, c)
 			total += compute(c, depth+1)
 		}
+		n.Children = kids
 		n.TotalDocs = total
 		return total
 	}
 	for _, r := range roots {
 		compute(r, 0)
+	}
+	for _, f := range folders {
+		node := byID[f.ID]
+		if visited[node] {
+			continue
+		}
+		// Detach from its in-cycle parent and promote to root.
+		if f.ParentID != nil {
+			if parent, ok := byID[*f.ParentID]; ok {
+				for i, c := range parent.Children {
+					if c == node {
+						parent.Children = append(parent.Children[:i], parent.Children[i+1:]...)
+						break
+					}
+				}
+			}
+		}
+		roots = append(roots, node)
+		compute(node, 0)
 	}
 	return roots, rootDocs
 }

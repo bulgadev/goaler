@@ -5,6 +5,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -42,6 +43,25 @@ func main() {
 		}
 		if !strings.HasSuffix(strings.ToLower(path), ".md") {
 			path += ".md"
+			// The OS dialog only confirmed overwriting the name without ".md";
+			// ask again before clobbering an existing file under the new name.
+			if _, statErr := os.Stat(path); statErr == nil {
+				choice, err := wailsrt.MessageDialog(appCtx, wailsrt.MessageDialogOptions{
+					Type:          wailsrt.QuestionDialog,
+					Title:         "Replace file?",
+					Message:       fmt.Sprintf("%q already exists. Do you want to replace it?", filepath.Base(path)),
+					Buttons:       []string{"Replace", "Cancel"},
+					DefaultButton: "Cancel",
+					CancelButton:  "Cancel",
+				})
+				if err != nil {
+					return false, err
+				}
+				// Linux and Windows ignore custom buttons and answer "Yes"/"No".
+				if !strings.EqualFold(choice, "Replace") && !strings.EqualFold(choice, "Yes") {
+					return false, nil
+				}
+			}
 		}
 		return true, os.WriteFile(path, data, 0o644)
 	}

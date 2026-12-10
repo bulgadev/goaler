@@ -179,50 +179,114 @@ func (u *UserStore) Goals() ([]*Goal, error) {
 	return goals, nil
 }
 
+// execer is the common subset of *sql.DB and *sql.Tx used by goal writes.
+type execer interface {
+	Exec(query string, args ...any) (sql.Result, error)
+	QueryRow(query string, args ...any) *sql.Row
+}
+
 // Complete records a completion. For non-repeat goals already done in the
-// current period it's a no-op.
+// current period it's a no-op. The check and the insert are one statement, so
+// concurrent requests can never pay a once/daily/weekly goal twice.
 func (u *UserStore) Complete(id int64) (*Goal, error) {
-	g, err := u.Goal(id)
-	if err != nil {
+	if err := u.complete(u.s.db, id); err != nil {
 		return nil, err
 	}
-	if g.Done {
-		return g, nil
+	return u.Goal(id)
+}
+
+func (u *UserStore) complete(db execer, id int64) error {
+	var kind Kind
+	err := db.QueryRow(`SELECT kind FROM goals WHERE id=? AND user_id=?`, id, u.userID).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
 	}
-	if _, err := u.s.db.Exec(
-		`INSERT INTO completions(goal_id, points, completed_at) VALUES (?,?,?)`,
-		g.ID, g.Points, u.s.now().Unix(),
+	if err != nil {
+		return fmt.Errorf("complete: %w", err)
+	}
+	// periodStart depends on the kind read above; the kind check is repeated in
+	// SQL so a concurrent kind change can only make this a no-op, never a double pay.
+	if _, err := db.Exec(`INSERT INTO completions(goal_id, points, completed_at)
+		SELECT g.id, g.points, ?
+		FROM goals g
+		WHERE g.id = ? AND g.user_id = ? AND g.kind = ?
+		  AND (g.kind = 'repeat' OR NOT EXISTS (
+		    SELECT 1 FROM completions c WHERE c.goal_id = g.id AND c.completed_at >= ?
+		  ))`,
+		u.s.now().Unix(), id, u.userID, kind, u.periodStart(kind).Unix(),
 	); err != nil {
-		return nil, fmt.Errorf("complete: %w", err)
+		return fmt.Errorf("complete: %w", err)
 	}
-	return u.Goal(id)
+	return nil
 }
 
-// Undo removes the latest completion within the current period.
+// Undo removes completions within the current period: the latest one for
+// repeat goals, all of them otherwise (so a goal switched from repeat to daily
+// with several completions today unchecks in one click).
 func (u *UserStore) Undo(id int64) (*Goal, error) {
-	g, err := u.Goal(id)
-	if err != nil {
+	if err := u.undo(u.s.db, id); err != nil {
 		return nil, err
-	}
-	_, err = u.s.db.Exec(`DELETE FROM completions WHERE id = (
-		SELECT id FROM completions WHERE goal_id=? AND completed_at>=? ORDER BY completed_at DESC, id DESC LIMIT 1)`,
-		g.ID, u.periodStart(g.Kind).Unix())
-	if err != nil {
-		return nil, fmt.Errorf("undo: %w", err)
 	}
 	return u.Goal(id)
 }
 
-// Toggle completes an open goal or undoes a done one (non-repeat goals).
+func (u *UserStore) undo(db execer, id int64) error {
+	var kind Kind
+	err := db.QueryRow(`SELECT kind FROM goals WHERE id=? AND user_id=?`, id, u.userID).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("undo: %w", err)
+	}
+	since := u.periodStart(kind).Unix()
+	if kind == KindRepeat {
+		_, err = db.Exec(`DELETE FROM completions WHERE id = (
+			SELECT id FROM completions WHERE goal_id=? AND completed_at>=? ORDER BY completed_at DESC, id DESC LIMIT 1)`,
+			id, since)
+	} else {
+		_, err = db.Exec(`DELETE FROM completions WHERE goal_id=? AND completed_at>=?`, id, since)
+	}
+	if err != nil {
+		return fmt.Errorf("undo: %w", err)
+	}
+	return nil
+}
+
+// Toggle completes an open goal or undoes a done one (non-repeat goals). The
+// state read and the write share one transaction so concurrent toggles cannot race.
 func (u *UserStore) Toggle(id int64) (*Goal, error) {
-	g, err := u.Goal(id)
+	tx, err := u.s.db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("toggle: %w", err)
+	}
+	defer tx.Rollback()
+
+	var kind Kind
+	err = tx.QueryRow(`SELECT kind FROM goals WHERE id=? AND user_id=?`, id, u.userID).Scan(&kind)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("toggle: %w", err)
+	}
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM completions WHERE goal_id=? AND completed_at>=?`,
+		id, u.periodStart(kind).Unix()).Scan(&n); err != nil {
+		return nil, fmt.Errorf("toggle: %w", err)
+	}
+	if kind != KindRepeat && n > 0 {
+		err = u.undo(tx, id)
+	} else {
+		err = u.complete(tx, id)
+	}
 	if err != nil {
 		return nil, err
 	}
-	if g.Done {
-		return u.Undo(id)
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("toggle: %w", err)
 	}
-	return u.Complete(id)
+	return u.Goal(id)
 }
 
 func (u *UserStore) Points() (Points, error) {

@@ -16,7 +16,7 @@ templ noteCard(n *store.Note) {
 		data-note-id={ i64toa(n.ID) }
 		hx-get={ noteURL(n, "/edit") }
 		hx-target="#modal"
-		hx-trigger="click[!event.target.closest('.pin')]"
+		hx-trigger="open-note"
 	>
 		<button
 			class="pin"
@@ -48,7 +48,6 @@ templ NoteDialog(n *store.Note) {
 		}
 		hx-target="#notes"
 		hx-swap="outerHTML"
-		hx-trigger="submit, keydown[(ctrlKey||metaKey)&&key=='Enter']"
 	>
 		<input
 			class="sheet-title"

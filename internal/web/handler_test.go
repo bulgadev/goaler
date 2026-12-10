@@ -1,6 +1,7 @@
 package web
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -253,5 +254,273 @@ func TestFoldersAndProfileSettings(t *testing.T) {
 	u, _ := s.UserByUsername("alice")
 	if u.Email != "alice@example.com" || u.Timezone != "America/Sao_Paulo" {
 		t.Fatalf("profile not saved: %+v", u)
+	}
+}
+
+func postForm(t *testing.T, h http.Handler, path string, form url.Values, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest("POST", path, strings.NewReader(form.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func cookieNamed(rec *httptest.ResponseRecorder, name string) *http.Cookie {
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+func TestClientIPTrustProxy(t *testing.T) {
+	cases := []struct {
+		name    string
+		trust   bool
+		headers map[string][]string
+		want    string
+	}{
+		{"no proxy ignores headers", false, map[string][]string{"X-Forwarded-For": {"6.6.6.6"}, "Cf-Connecting-Ip": {"7.7.7.7"}}, "192.0.2.1"},
+		{"rightmost XFF hop", true, map[string][]string{"X-Forwarded-For": {"6.6.6.6, 203.0.113.9"}}, "203.0.113.9"},
+		{"spoofed left entries ignored", true, map[string][]string{"X-Forwarded-For": {"1.1.1.1, 2.2.2.2,203.0.113.9 , "}}, "203.0.113.9"},
+		{"multiple XFF lines", true, map[string][]string{"X-Forwarded-For": {"6.6.6.6", "203.0.113.9"}}, "203.0.113.9"},
+		{"XFF wins over CF header", true, map[string][]string{"X-Forwarded-For": {"203.0.113.9"}, "Cf-Connecting-Ip": {"6.6.6.6"}}, "203.0.113.9"},
+		{"CF header without XFF", true, map[string][]string{"Cf-Connecting-Ip": {"198.51.100.4"}}, "198.51.100.4"},
+		{"IPv6 hop", true, map[string][]string{"X-Forwarded-For": {"2001:db8::1"}}, "2001:db8::1"},
+		{"garbage falls back", true, map[string][]string{"X-Forwarded-For": {"not-an-ip"}}, "192.0.2.1"},
+	}
+	for _, tc := range cases {
+		h := &handler{trustProxy: tc.trust}
+		req := httptest.NewRequest("GET", "/", nil) // RemoteAddr 192.0.2.1:1234
+		for k, vs := range tc.headers {
+			for _, v := range vs {
+				req.Header.Add(k, v)
+			}
+		}
+		if got := h.clientIP(req); got != tc.want {
+			t.Errorf("%s: clientIP = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	h := &handler{}
+	req := httptest.NewRequest("GET", "/", nil)
+	req.RemoteAddr = "[2001:db8::2]:5555"
+	if got := h.clientIP(req); got != "2001:db8::2" {
+		t.Errorf("IPv6 RemoteAddr: %q", got)
+	}
+}
+
+func TestSignupRateLimitPerIP(t *testing.T) {
+	_, h := newTestServer(t)
+	for i := range 5 {
+		signUpAndCookie(t, h, fmt.Sprintf("user%d", i), "password-123")
+	}
+	rec := postForm(t, h, "/signup", url.Values{"username": {"user9"}, "password": {"password-123"}})
+	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") == "" {
+		t.Fatalf("6th signup status=%d retry=%q", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	if !strings.Contains(rec.Body.String(), "Too many accounts") {
+		t.Fatal("429 should render a friendly error on the signup page")
+	}
+	// Another client IP is unaffected.
+	req := httptest.NewRequest("POST", "/signup", strings.NewReader(url.Values{"username": {"user9"}, "password": {"password-123"}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.RemoteAddr = "198.51.100.7:4000"
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("signup from other IP status=%d", rec.Code)
+	}
+}
+
+func TestSecurityAndCacheHeaders(t *testing.T) {
+	_, h := newTestServer(t)
+	cookie := signUpAndCookie(t, h, "alice", "alice-password-1")
+
+	for _, path := range []string{"/", "/docs", "/settings"} {
+		req := httptest.NewRequest("GET", path, nil)
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status=%d", path, rec.Code)
+		}
+		if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+			t.Errorf("GET %s Cache-Control=%q, want no-store", path, got)
+		}
+		csp := rec.Header().Get("Content-Security-Policy")
+		if !strings.Contains(csp, "script-src 'self'") || !strings.Contains(csp, "frame-ancestors 'none'") || strings.Contains(csp, "unsafe-eval") {
+			t.Errorf("GET %s CSP=%q", path, csp)
+		}
+		body := rec.Body.String()
+		if strings.Contains(body, "<script>") {
+			t.Errorf("GET %s contains an inline <script> blocked by the CSP", path)
+		}
+		if strings.Contains(path, "docs") || path == "/" {
+			if !strings.Contains(body, `"historyCacheSize":0`) {
+				t.Errorf("GET %s missing htmx-config with historyCacheSize 0", path)
+			}
+		}
+	}
+
+	// Static assets stay cacheable; anonymous login page is CSP-protected too.
+	req := httptest.NewRequest("GET", "/static/app.css", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Header().Get("Cache-Control") == "no-store" {
+		t.Error("static assets should not be no-store")
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/login", nil))
+	if rec.Header().Get("Content-Security-Policy") == "" || strings.Contains(rec.Body.String(), "<script>") {
+		t.Error("login page must have a CSP and no inline scripts")
+	}
+	if !strings.Contains(rec.Body.String(), `src="/static/auth.js"`) {
+		t.Error("login page should load /static/auth.js")
+	}
+}
+
+func TestDocRenderIsSanitized(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "web.db")
+	s, err := store.Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	h := NewHandler(s)
+	cookie := signUpAndCookie(t, h, "alice", "alice-password-1")
+	u, _ := s.UserByUsername("alice")
+	d, _ := s.ForUser(u.ID, u.Timezone).CreateDoc("x", "<p>ok</p>")
+
+	// Simulate content stored by an older build that did not sanitize on write.
+	raw, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(`UPDATE docs SET content=? WHERE id=?`,
+		`<p>ok</p><img src=x onerror="alert(1)"><script>alert(2)</script>`, d.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	if stored, _ := s.ForUser(u.ID, u.Timezone).Doc(d.ID); stored == nil || !strings.Contains(stored.Content, "onerror") {
+		t.Fatal("test setup: raw unsanitized content was not stored")
+	}
+
+	req := httptest.NewRequest("GET", fmt.Sprintf("/docs/%d", d.ID), nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	body := rec.Body.String()
+	if rec.Code != http.StatusOK || !strings.Contains(body, "<p>ok</p>") || strings.Contains(body, "onerror") || strings.Contains(body, "alert(2)") {
+		t.Fatalf("stored HTML rendered unsanitized: status=%d", rec.Code)
+	}
+}
+
+func TestBadDocURLRedirects(t *testing.T) {
+	s, h := newTestServer(t)
+	alice := signUpAndCookie(t, h, "alice", "alice-password-1")
+	bob := signUpAndCookie(t, h, "bob", "bob-password-123")
+	u, _ := s.UserByUsername("bob")
+	bobDoc, _ := s.ForUser(u.ID, u.Timezone).CreateDoc("Bob only", "<p>b</p>")
+	_ = bob
+
+	for _, path := range []string{"/docs/abc", "/docs/99999", fmt.Sprintf("/docs/%d", bobDoc.ID)} {
+		req := httptest.NewRequest("GET", path, nil)
+		req.AddCookie(alice)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/docs" {
+			t.Errorf("GET %s = %d loc=%q, want 303 /docs", path, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+}
+
+func TestCrossSitePOSTRejected(t *testing.T) {
+	_, h := newTestServer(t)
+	cookie := signUpAndCookie(t, h, "alice", "alice-password-1")
+	req := httptest.NewRequest("POST", "/goals", strings.NewReader("title=x&kind=once&points=1"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Sec-Fetch-Site", "cross-site")
+	req.Header.Set("Origin", "https://evil.example")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site POST status=%d, want 403", rec.Code)
+	}
+}
+
+func TestPasswordChangeRotatesSessionAndRateLimits(t *testing.T) {
+	s, h := newTestServer(t)
+	cookie := signUpAndCookie(t, h, "alice", "alice-password-1")
+	other := postForm(t, h, "/login", url.Values{"username": {"alice"}, "password": {"alice-password-1"}})
+	otherCookie := cookieNamed(other, sessionCookie)
+	if otherCookie == nil {
+		t.Fatal("second login gave no cookie")
+	}
+
+	rec := postForm(t, h, "/settings/password", url.Values{
+		"current_password": {"alice-password-1"}, "new_password": {"brand-new-pass"}, "confirm_password": {"brand-new-pass"},
+	}, cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("change password status=%d", rec.Code)
+	}
+	rotated := cookieNamed(rec, sessionCookie)
+	if rotated == nil || rotated.Value == "" || rotated.Value == cookie.Value {
+		t.Fatalf("expected a rotated session cookie, got %+v", rotated)
+	}
+	for _, c := range []*http.Cookie{cookie, otherCookie} {
+		req := httptest.NewRequest("GET", "/settings", nil)
+		req.AddCookie(c)
+		r := httptest.NewRecorder()
+		h.ServeHTTP(r, req)
+		if r.Code != http.StatusSeeOther {
+			t.Fatalf("old session still valid after password change: %d", r.Code)
+		}
+	}
+	if u, err := s.UserByUsername("alice"); err != nil || u == nil {
+		t.Fatal(err)
+	}
+
+	// Wrong current passwords are throttled: 5th miss -> 429 + Retry-After.
+	var last *httptest.ResponseRecorder
+	for range 5 {
+		last = postForm(t, h, "/settings/password", url.Values{
+			"current_password": {"wrong-wrong"}, "new_password": {"another-pass-1"}, "confirm_password": {"another-pass-1"},
+		}, rotated)
+	}
+	if last.Code != http.StatusTooManyRequests || last.Header().Get("Retry-After") == "" {
+		t.Fatalf("5th wrong current password: status=%d retry=%q", last.Code, last.Header().Get("Retry-After"))
+	}
+	if !strings.Contains(last.Body.String(), "Too many incorrect passwords") {
+		t.Fatal("429 should render Settings with an error")
+	}
+	rec = postForm(t, h, "/settings/password", url.Values{
+		"current_password": {"brand-new-pass"}, "new_password": {"another-pass-1"}, "confirm_password": {"another-pass-1"},
+	}, rotated)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("correct password during lockout status=%d, want 429", rec.Code)
+	}
+}
+
+func TestLoginRevokesPreviousSession(t *testing.T) {
+	_, h := newTestServer(t)
+	old := signUpAndCookie(t, h, "alice", "alice-password-1")
+	rec := postForm(t, h, "/login", url.Values{"username": {"alice"}, "password": {"alice-password-1"}}, old)
+	if rec.Code != http.StatusSeeOther || cookieNamed(rec, sessionCookie) == nil {
+		t.Fatalf("login status=%d", rec.Code)
+	}
+	req := httptest.NewRequest("GET", "/settings", nil)
+	req.AddCookie(old)
+	r := httptest.NewRecorder()
+	h.ServeHTTP(r, req)
+	if r.Code != http.StatusSeeOther {
+		t.Fatalf("pre-login session should be revoked, got %d", r.Code)
 	}
 }

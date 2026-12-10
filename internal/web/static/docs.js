@@ -13,6 +13,13 @@
   let currentDocId = null;
   let dirty = false;
   let saveTimer = 0;
+  // Saves are single-flight: one PUT at a time, so writes can never land out of
+  // order. Each queued job is a snapshot taken when the save was requested, so
+  // switching notes while a save is running cannot lose or misroute edits.
+  let saveInFlight = null; // Promise of the running drain loop, or null
+  let inFlightJob = null; // { data, keepalive } currently being sent
+  const saveQueue = []; // pending snapshots, at most one per doc (latest wins)
+  const KEEPALIVE_MAX = 60 * 1024; // browsers cap keepalive bodies at 64 KiB total
   let deleteArmTimer = 0;
   let folderDeleteArmTimer = 0;
   let lastRange = null;
@@ -131,27 +138,39 @@
     };
   }
 
-  async function saveNow(keepalive = false) {
-    clearTimeout(saveTimer);
-    saveTimer = 0;
-    if (!dirty) return;
-    const data = payloadForCurrent();
-    if (!data) return;
-    dirty = false;
-    setStatus('Saving…', true);
+  function queueSave(data, keepalive) {
+    const i = saveQueue.findIndex((j) => j.data.id === data.id);
+    if (i >= 0) saveQueue[i] = { data, keepalive: keepalive || saveQueue[i].keepalive };
+    else saveQueue.push({ data, keepalive });
+  }
+
+  function dropQueuedSaves(id) {
+    for (let i = saveQueue.length - 1; i >= 0; i--) {
+      if (saveQueue[i].data.id === id) saveQueue.splice(i, 1);
+    }
+  }
+
+  async function sendSave(job) {
+    const { data } = job;
+    if (currentDocId === data.id) setStatus('Saving…', true);
+    const body = new URLSearchParams({ title: data.title, content: data.content }).toString();
+    // keepalive lets the request outlive the page, but only for small bodies.
+    job.keepaliveUsed = job.keepalive && body.length < KEEPALIVE_MAX;
     try {
       const r = await fetch(`/docs/${data.id}`, {
         method: 'PUT',
-        keepalive,
-        headers: { 'HX-Request': 'true' },
-        body: new URLSearchParams({ title: data.title, content: data.content }),
+        keepalive: job.keepaliveUsed,
+        headers: { 'HX-Request': 'true', 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+        body,
       });
       if (r.status === 401) {
+        saveQueue.length = 0;
         location.href = r.headers.get('HX-Redirect') || '/login';
         return;
       }
       if (!r.ok) throw new Error(String(r.status));
-      if (!dirty && currentDocId === data.id) setStatus('Saved', false);
+      const more = saveQueue.some((j) => j.data.id === data.id);
+      if (!dirty && !more && currentDocId === data.id) setStatus('Saved', false);
     } catch {
       if (currentDocId === data.id) {
         dirty = true;
@@ -159,6 +178,40 @@
       }
     }
   }
+
+  async function drainSaves() {
+    while (saveQueue.length) {
+      inFlightJob = saveQueue.shift();
+      try {
+        await sendSave(inFlightJob);
+      } finally {
+        inFlightJob = null;
+      }
+    }
+  }
+
+  // saveNow snapshots the current note (if dirty) and returns a promise that
+  // settles once every queued save has been sent.
+  function saveNow(keepalive = false) {
+    clearTimeout(saveTimer);
+    saveTimer = 0;
+    if (dirty) {
+      const data = payloadForCurrent();
+      if (data) {
+        dirty = false;
+        queueSave(data, keepalive);
+      }
+    }
+    if (!saveInFlight && saveQueue.length) {
+      saveInFlight = drainSaves().finally(() => { saveInFlight = null; });
+    }
+    return saveInFlight || Promise.resolve();
+  }
+
+  // Edits that would be lost if the page went away right now: unsaved input,
+  // queued snapshots, or a request that is not allowed to outlive the page.
+  const hasUnsafePendingSave = () =>
+    dirty || saveQueue.length > 0 || (inFlightJob !== null && !inFlightJob.keepaliveUsed);
 
   function scheduleSave() {
     dirty = true;
@@ -669,7 +722,7 @@
   }
 
   async function copyMarkdown(url) {
-    if (dirty) await saveNow(false);
+    await saveNow(false);
     try {
       const r = await fetch(url, { headers: { 'HX-Request': 'true' } });
       if (r.status === 401) { location.href = r.headers.get('HX-Redirect') || '/login'; return; }
@@ -694,7 +747,7 @@
   }
 
   async function exportMarkdown(url, fallbackName) {
-    if (dirty) await saveNow(false);
+    await saveNow(false);
     const native = document.body.dataset.nativeExport === 'true';
     try {
       if (native) {
@@ -1039,6 +1092,7 @@
             clearTimeout(deleteArmTimer);
             dirty = false;
             clearTimeout(saveTimer);
+            dropQueuedSaves(currentDocId);
             htmx.ajax('DELETE', delBtn.dataset.deleteUrl, { target: '#docs-app', swap: 'outerHTML' });
           } else {
             delBtn.classList.add('armed');
@@ -1293,6 +1347,21 @@
   });
   window.addEventListener('pagehide', () => {
     if (dirty) saveNow(true);
+  });
+  // Flush on the way out; warn when something could still be lost (a note too
+  // large for a keepalive request, or saves still queued behind a running one).
+  window.addEventListener('beforeunload', (e) => {
+    if (dirty) saveNow(true);
+    if (hasUnsafePendingSave()) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
+  // htmx history caching is disabled (full reload on Back/Forward); rebind
+  // anyway in case a cached snapshot is ever restored over this document.
+  document.body.addEventListener('htmx:historyRestore', () => {
+    bindPane();
+    applyCollapseState();
   });
 
   bindPane();

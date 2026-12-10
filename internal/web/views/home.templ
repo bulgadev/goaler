@@ -175,10 +175,14 @@ templ HomePage(d HomeData) {
 					<p class="home-section-lead">
 						Everything lives in one SQLite file. No Redis, no external database, no mail server required.
 					</p>
-					<pre class="home-code"><code>docker run -d --name goaler -p 8080:8080 \
+					<pre class="home-code"><code>docker build -t goaler:local .
+docker run -d --name goaler \
+  -p 127.0.0.1:8080:8080 \
   -v goaler-data:/data \
   -e GOALER_ALLOW_SIGNUP=true \
-  goaler:latest</code></pre>
+  -e GOALER_TRUST_PROXY=true \
+  -e GOALER_PUBLIC_URL=https://goaler.example.com \
+  goaler:local</code></pre>
 					<p class="home-section-note">
 						Point the desktop client at your server URL and sign in with the same account.
 						if d.GitHubURL != "" {

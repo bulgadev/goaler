@@ -78,13 +78,7 @@ templ AuthPage(d AuthPageData) {
 					}
 				</div>
 			</main>
-			<script>
-				try {
-					var tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-					var el = document.getElementById('tz-input');
-					if (tz && el) el.value = tz;
-				} catch (e) {}
-			</script>
+			<script src="/static/auth.js"></script>
 		</body>
 	</html>
 }

@@ -309,7 +309,7 @@ templ DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) {
 						data-placeholder="Start writing..."
 						spellcheck="true"
 					>
-						@templ.Raw(d.Content)
+						@templ.Raw(store.SanitizeHTML(d.Content))
 					</div>
 				</div>
 			</div>

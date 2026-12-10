@@ -2,14 +2,17 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"goaler/internal/auth"
@@ -42,7 +45,7 @@ func main() {
 	allowSignup := flag.Bool("allow-signup", envBool("GOALER_ALLOW_SIGNUP", true), "allow new user sign-ups")
 	publicURL := flag.String("public-url", envString("GOALER_PUBLIC_URL", ""), "canonical public URL (e.g. https://goaler.bulgaaw.com)")
 	githubURL := flag.String("github-url", envString("GOALER_GITHUB_URL", "https://github.com/bulgadev/goaler"), "GitHub repository URL")
-	trustProxy := flag.Bool("trust-proxy", envBool("GOALER_TRUST_PROXY", false), "trust X-Forwarded-Proto and CF-Connecting-IP headers")
+	trustProxy := flag.Bool("trust-proxy", envBool("GOALER_TRUST_PROXY", false), "behind a reverse proxy: trust X-Forwarded-Proto and the rightmost X-Forwarded-For hop (CF-Connecting-IP if no X-Forwarded-For)")
 
 	// One-shot administrative flags (exit after running).
 	createUser := flag.String("create-user", "", "create a user account and exit (provide password via GOALER_USER_PASSWORD)")
@@ -90,12 +93,22 @@ func main() {
 		return
 	}
 
-	// Periodically prune expired login sessions.
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	// Periodically prune expired login sessions until shutdown.
+	pruneDone := make(chan struct{})
 	go func() {
+		defer close(pruneDone)
 		ticker := time.NewTicker(6 * time.Hour)
 		defer ticker.Stop()
-		for range ticker.C {
-			_ = s.PruneExpiredSessions()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = s.PruneExpiredSessions()
+			}
 		}
 	}()
 
@@ -111,8 +124,35 @@ func main() {
 		Addr:              *addr,
 		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
 	}
 
 	log.Printf("goaler listening on %s (db: %s, allow-signup: %v)", *addr, *dbPath, *allowSignup)
-	log.Fatal(srv.ListenAndServe())
+	serveErr := make(chan error, 1)
+	go func() { serveErr <- srv.ListenAndServe() }()
+
+	var runErr error
+	select {
+	case err := <-serveErr:
+		runErr = err // listener failed (e.g. address in use)
+	case <-ctx.Done():
+		log.Print("shutting down…")
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if err := srv.Shutdown(shutdownCtx); err != nil {
+			log.Printf("shutdown: %v", err)
+		}
+		cancel()
+		if err := <-serveErr; !errors.Is(err, http.ErrServerClosed) {
+			runErr = err
+		}
+	}
+	stop()
+	<-pruneDone
+	if runErr != nil && !errors.Is(runErr, http.ErrServerClosed) {
+		s.Close()
+		log.Fatal(runErr)
+	}
+	// Deferred s.Close() runs here, after in-flight requests have drained.
 }

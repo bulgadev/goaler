@@ -29,6 +29,7 @@ templ goalRow(g *store.Goal) {
 				hx-post={ goalURL(g, "/complete") }
 				hx-target="#goals"
 				hx-swap="outerHTML"
+				hx-disabled-elt="this"
 			>
 				@icon("plus")
 			</button>
@@ -40,6 +41,7 @@ templ goalRow(g *store.Goal) {
 				hx-post={ goalURL(g, "/toggle") }
 				hx-target="#goals"
 				hx-swap="outerHTML"
+				hx-disabled-elt="this"
 			>
 				@icon("check")
 			</button>
@@ -58,6 +60,7 @@ templ goalRow(g *store.Goal) {
 						hx-post={ goalURL(g, "/undo") }
 						hx-target="#goals"
 						hx-swap="outerHTML"
+						hx-disabled-elt="this"
 					>
 						@icon("minus")
 					</button>

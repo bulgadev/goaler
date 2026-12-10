@@ -20,7 +20,6 @@ func (h *handler) routesDocs(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /docs/{id}", h.updateDoc)
 	mux.HandleFunc("POST /docs/{id}/move", h.moveDoc)
 	mux.HandleFunc("GET /docs/{id}/export.md", h.exportDocMD)
-	mux.HandleFunc("POST /docs/{id}/export.md", h.saveDocMD)
 	mux.HandleFunc("DELETE /docs/{id}", h.deleteDoc)
 
 	mux.HandleFunc("POST /folders", h.createFolder)
@@ -113,18 +112,26 @@ func (h *handler) renderDocsPage(w http.ResponseWriter, r *http.Request, selecte
 	if active == nil && len(docs) > 0 {
 		active = docs[0]
 	}
-	nativeExport := h.saveDialog != nil || isDesktopRequest(r)
-	render(w, r, views.DocsPage(pts, roots, rootDocs, opts, active, nativeExport))
+	render(w, r, views.DocsPage(pts, roots, rootDocs, opts, active, isDesktopRequest(r)))
 }
 
 func (h *handler) docsPage(w http.ResponseWriter, r *http.Request) {
 	h.renderDocsPage(w, r, 0)
 }
 
+// docPage renders the workspace with doc {id} open. Unknown or foreign IDs
+// redirect to /docs instead of showing another doc under the wrong URL.
 func (h *handler) docPage(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
+	if err == nil {
+		_, err = h.userStore(r).Doc(id)
+	}
+	if errors.Is(err, store.ErrNotFound) {
+		http.Redirect(w, r, "/docs", http.StatusSeeOther)
+		return
+	}
 	if err != nil {
-		h.renderDocsPage(w, r, 0)
+		fail(w, r, err)
 		return
 	}
 	h.renderDocsPage(w, r, id)
@@ -235,36 +242,6 @@ func (h *handler) exportDocMD(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": filename}))
 	_, _ = w.Write([]byte(md))
-}
-
-func (h *handler) saveDocMD(w http.ResponseWriter, r *http.Request) {
-	if h.saveDialog == nil {
-		http.Error(w, "native save unavailable", http.StatusNotImplemented)
-		return
-	}
-	id, err := pathID(r)
-	if err != nil {
-		fail(w, r, err)
-		return
-	}
-	d, err := h.userStore(r).Doc(id)
-	if err != nil {
-		fail(w, r, err)
-		return
-	}
-	md := store.HTMLToMarkdown(d.Title, d.Content)
-	filename := store.DocFilename(d.Title)
-	saved, err := h.saveDialog(filename, []byte(md))
-	if err != nil {
-		fail(w, r, err)
-		return
-	}
-	if saved {
-		w.Header().Set("X-Export-Status", "saved")
-	} else {
-		w.Header().Set("X-Export-Status", "cancelled")
-	}
-	w.WriteHeader(http.StatusNoContent)
 }
 
 func (h *handler) deleteDoc(w http.ResponseWriter, r *http.Request) {

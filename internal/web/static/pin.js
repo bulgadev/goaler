@@ -1,4 +1,7 @@
 {
+  // Older builds let htmx cache private page HTML in sessionStorage; drop it.
+  try { sessionStorage.removeItem('htmx-history-cache'); } catch {}
+
   const root = document.querySelector('.pinpad');
   const mode = root.dataset.mode;
   const title = root.querySelector('.pin-title');
@@ -20,7 +23,10 @@
     ],
     off: [{ t: 'Enter Passcode', verify: '/settings/passcode/off' }],
   };
-  const exitTo = mode === 'unlock' ? '/' : '/settings';
+  // Unlocking in place (e.g. the gate served this pad at /docs/42) returns there.
+  const exitTo = mode === 'unlock'
+    ? (location.pathname !== '/lock' ? location.pathname + location.search : '/')
+    : '/settings';
   const steps = flows[mode];
 
   let step = 0, entry = '', fresh = '', current = '', busy = false, lockedUntil = 0, timer = 0;

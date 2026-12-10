@@ -109,6 +109,33 @@ func (s *Store) UpdateUserPassword(id int64, passwordHash string) error {
 	return nil
 }
 
+// ResetUserPassword atomically stores a new password hash, revokes every login
+// session of the user and creates one fresh session (tokenHash).
+func (s *Store) ResetUserPassword(id int64, passwordHash, tokenHash string, expiresAt time.Time) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(`UPDATE users SET password_hash=? WHERE id=?`, passwordHash, id)
+	if err != nil {
+		return fmt.Errorf("update password: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id=?`, id); err != nil {
+		return fmt.Errorf("revoke sessions: %w", err)
+	}
+	if _, err := tx.Exec(
+		`INSERT INTO sessions(token_hash, user_id, expires_at, created_at) VALUES (?,?,?,?)`,
+		tokenHash, id, expiresAt.Unix(), s.now().Unix(),
+	); err != nil {
+		return fmt.Errorf("create session: %w", err)
+	}
+	return tx.Commit()
+}
+
 // ---- persistent login sessions ----
 
 func (s *Store) CreateSession(tokenHash string, userID int64, expiresAt time.Time) error {

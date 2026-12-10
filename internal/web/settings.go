@@ -2,6 +2,7 @@ package web
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"net/http"
 	"strconv"
@@ -120,12 +121,13 @@ func (h *handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 		h.renderSettings(w, r, u, "", "New passwords did not match.")
 		return
 	}
-	var curTok string
-	if c, err := r.Cookie(sessionCookie); err == nil {
-		curTok = c.Value
-	}
-	err := h.auth.ChangePassword(u.ID, cur, next, curTok)
+	tok, wait, err := h.auth.ChangePassword(u.ID, cur, next)
 	switch {
+	case wait > 0:
+		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
+		w.WriteHeader(http.StatusTooManyRequests)
+		h.renderSettings(w, r, u, "", fmt.Sprintf("Too many incorrect passwords. Try again in %d minute(s).", max(int(math.Ceil(wait.Minutes())), 1)))
+		return
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		w.WriteHeader(http.StatusUnauthorized)
 		h.renderSettings(w, r, u, "", "Current password is incorrect.")
@@ -138,6 +140,8 @@ func (h *handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
+	// Every session (including this one) was revoked; rotate this browser onto the new one.
+	h.setLoginCookie(w, r, tok)
 	h.renderSettings(w, r, u, "Password updated. Other sessions have been signed out.", "")
 }
 

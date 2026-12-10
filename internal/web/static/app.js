@@ -223,6 +223,22 @@
     modal.innerHTML = '';
   });
 
+  // Open a note card (but not when its pin button was clicked). Done here rather
+  // than with an hx-trigger filter, which would need eval (blocked by the CSP).
+  document.addEventListener('click', (e) => {
+    const card = e.target.closest('.note[data-note-id]');
+    if (card && !e.target.closest('.pin')) htmx.trigger(card, 'open-note');
+  });
+
+  // Ctrl/Cmd+Enter saves the note popup.
+  modal.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
+    const form = e.target.closest('form.note-sheet');
+    if (!form) return;
+    e.preventDefault();
+    form.requestSubmit();
+  });
+
   // Clicking outside the popup saves, like Keep. Escape discards.
   modal.addEventListener('click', (e) => {
     if (e.target !== modal) return;

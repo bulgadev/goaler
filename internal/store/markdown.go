@@ -99,11 +99,7 @@ func renderMD(b *strings.Builder, n *html.Node, ctx mdCtx) {
 			}
 
 		case atom.Br:
-			if ctx.inPre {
-				b.WriteByte('\n')
-			} else {
-				b.WriteByte('\n')
-			}
+			b.WriteByte('\n')
 
 		case atom.Hr:
 			ensureBlankLine(b)
@@ -177,7 +173,7 @@ func renderMD(b *strings.Builder, n *html.Node, ctx mdCtx) {
 			b.WriteByte('[')
 			b.WriteString(label)
 			b.WriteString("](")
-			b.WriteString(href)
+			b.WriteString(markdownLinkDest(href))
 			b.WriteByte(')')
 
 		case atom.Blockquote:
@@ -330,6 +326,16 @@ func collectPreText(n *html.Node) string {
 	}
 	walk(n)
 	return b.String()
+}
+
+// markdownLinkDest wraps a link destination in <...> when spaces or
+// parentheses would otherwise end it early (CommonMark link destinations).
+func markdownLinkDest(href string) string {
+	if !strings.ContainsAny(href, " ()") {
+		return href
+	}
+	r := strings.NewReplacer("<", "%3C", ">", "%3E", "\n", "%0A")
+	return "<" + r.Replace(href) + ">"
 }
 
 func ensureBlankLine(b *strings.Builder) {

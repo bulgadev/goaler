@@ -173,7 +173,7 @@ func AuthPage(d AuthPageData) templ.Component {
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 20, "</div></main><script>\n\t\t\t\ttry {\n\t\t\t\t\tvar tz = Intl.DateTimeFormat().resolvedOptions().timeZone;\n\t\t\t\t\tvar el = document.getElementById('tz-input');\n\t\t\t\t\tif (tz && el) el.value = tz;\n\t\t\t\t} catch (e) {}\n\t\t\t</script></body></html>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 20, "</div></main><script src=\"/static/auth.js\"></script></body></html>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
