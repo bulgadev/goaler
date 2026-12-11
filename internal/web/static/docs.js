@@ -11,6 +11,8 @@
   const COLLAPSE_KEY = 'goaler_collapsed_folders';
 
   let currentDocId = null;
+  // Last saved version per note; saves only apply over it (409 otherwise).
+  const docVersions = new Map();
   let dirty = false;
   let saveTimer = 0;
   // Saves are single-flight: one PUT at a time, so writes can never land out of
@@ -153,7 +155,9 @@
   async function sendSave(job) {
     const { data } = job;
     if (currentDocId === data.id) setStatus('Saving…', true);
-    const body = new URLSearchParams({ title: data.title, content: data.content }).toString();
+    const fields = { title: data.title, content: data.content };
+    if (!data.force && docVersions.has(data.id)) fields.version = docVersions.get(data.id);
+    const body = new URLSearchParams(fields).toString();
     // keepalive lets the request outlive the page, but only for small bodies.
     job.keepaliveUsed = job.keepalive && body.length < KEEPALIVE_MAX;
     try {
@@ -168,7 +172,10 @@
         location.href = r.headers.get('HX-Redirect') || '/login';
         return;
       }
+      if (r.status === 409) return conflict(data);
       if (!r.ok) throw new Error(String(r.status));
+      const v = r.headers.get('X-Doc-Version');
+      if (v) docVersions.set(data.id, String(Math.max(Number(v), Number(docVersions.get(data.id) ?? 0))));
       const more = saveQueue.some((j) => j.data.id === data.id);
       if (!dirty && !more && currentDocId === data.id) setStatus('Saved', false);
     } catch {
@@ -177,6 +184,17 @@
         setStatus('Save failed', false);
       }
     }
+  }
+
+  // conflict: the note was saved elsewhere since this page loaded it.
+  function conflict(data) {
+    if (confirm('This note changed somewhere else. Replace it with your version?')) {
+      queueSave({ ...data, force: true }, false);
+      return;
+    }
+    saveQueue.length = 0;
+    dirty = false;
+    location.reload();
   }
 
   async function drainSaves() {
@@ -1009,6 +1027,11 @@
 
     const pane = getPane();
     currentDocId = pane?.dataset.docId || null;
+    if (currentDocId && pane.dataset.docVersion) {
+      // A pane fetched while a save was in flight can carry an older version.
+      const v = Math.max(Number(pane.dataset.docVersion), Number(docVersions.get(currentDocId) ?? 0));
+      docVersions.set(currentDocId, String(v));
+    }
 
     document.querySelectorAll('.doc-item').forEach((item) => {
       item.classList.toggle('active', item.dataset.docId === currentDocId);

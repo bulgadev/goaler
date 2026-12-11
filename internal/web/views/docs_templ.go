@@ -818,23 +818,36 @@ func DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) templ.
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 66, "\"")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 66, "\" data-doc-version=\"")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			var templ_7745c5c3_Var38 string
+			templ_7745c5c3_Var38, templ_7745c5c3_Err = templruntime.NewAttributeExpression(i64toa(d.Version)).Resolve(ctx)
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/views/docs.templ`, Line: 189, Col: 39}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var38)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 67, "\"")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 		}
 		if focusTitle {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 67, " data-focus-title=\"true\"")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 68, " data-focus-title=\"true\"")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 68, ">")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 69, ">")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}
 		if d == nil {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 69, "<div class=\"doc-empty\"><div class=\"doc-toolbar doc-toolbar-mobile-only\"><button type=\"button\" class=\"tb-btn sidebar-toggle\" data-toggle-sidebar aria-label=\"Notes list\" title=\"Notes list\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 70, "<div class=\"doc-empty\"><div class=\"doc-toolbar doc-toolbar-mobile-only\"><button type=\"button\" class=\"tb-btn sidebar-toggle\" data-toggle-sidebar aria-label=\"Notes list\" title=\"Notes list\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -842,7 +855,7 @@ func DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) templ.
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 70, "</button></div><div class=\"doc-empty-inner\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 71, "</button></div><div class=\"doc-empty-inner\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -850,7 +863,7 @@ func DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) templ.
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 71, "<p>No notes yet</p><button type=\"button\" class=\"new-doc-cta\" hx-post=\"/docs\" hx-target=\"#docs-app\" hx-swap=\"outerHTML\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 72, "<p>No notes yet</p><button type=\"button\" class=\"new-doc-cta\" hx-post=\"/docs\" hx-target=\"#docs-app\" hx-swap=\"outerHTML\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -858,12 +871,12 @@ func DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) templ.
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 72, "<span>New note</span></button></div></div>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 73, "<span>New note</span></button></div></div>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 		} else {
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 73, "<div class=\"doc-toolbar\" role=\"toolbar\" aria-label=\"Formatting\"><button type=\"button\" class=\"tb-btn sidebar-toggle\" data-toggle-sidebar aria-label=\"Notes list\" title=\"Notes list\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 74, "<div class=\"doc-toolbar\" role=\"toolbar\" aria-label=\"Formatting\"><button type=\"button\" class=\"tb-btn sidebar-toggle\" data-toggle-sidebar aria-label=\"Notes list\" title=\"Notes list\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -871,7 +884,7 @@ func DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) templ.
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 74, "</button><div class=\"tb-group\"><button type=\"button\" class=\"tb-btn tb-bold\" data-cmd=\"bold\" aria-label=\"Bold\" title=\"Bold (Ctrl+B)\" aria-pressed=\"false\">B</button> <button type=\"button\" class=\"tb-btn tb-italic\" data-cmd=\"italic\" aria-label=\"Italic\" title=\"Italic (Ctrl+I)\" aria-pressed=\"false\">I</button> <button type=\"button\" class=\"tb-btn tb-underline\" data-cmd=\"underline\" aria-label=\"Underline\" title=\"Underline (Ctrl+U)\" aria-pressed=\"false\">U</button> <button type=\"button\" class=\"tb-btn tb-strike\" data-cmd=\"strikeThrough\" aria-label=\"Strikethrough\" title=\"Strikethrough\" aria-pressed=\"false\">S</button></div><span class=\"tb-sep\" aria-hidden=\"true\"></span><div class=\"tb-size-wrap\" title=\"Font size\"><button type=\"button\" class=\"tb-size-step\" data-size-step=\"-2\" aria-label=\"Decrease font size\">−</button> <input type=\"number\" class=\"tb-size\" min=\"10\" max=\"72\" step=\"1\" value=\"16\" aria-label=\"Font size in pixels\"> <button type=\"button\" class=\"tb-size-step\" data-size-step=\"2\" aria-label=\"Increase font size\">+</button></div><span class=\"tb-sep\" aria-hidden=\"true\"></span><div class=\"tb-group\"><button type=\"button\" class=\"tb-btn tb-heading\" data-block=\"H1\" aria-label=\"Heading 1\" title=\"Heading 1\" aria-pressed=\"false\">H1</button> <button type=\"button\" class=\"tb-btn tb-heading\" data-block=\"H2\" aria-label=\"Heading 2\" title=\"Heading 2\" aria-pressed=\"false\">H2</button></div><span class=\"tb-sep\" aria-hidden=\"true\"></span><div class=\"tb-group\"><button type=\"button\" class=\"tb-btn\" data-cmd=\"insertUnorderedList\" aria-label=\"Bullet list\" title=\"Bullet list\" aria-pressed=\"false\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 75, "</button><div class=\"tb-group\"><button type=\"button\" class=\"tb-btn tb-bold\" data-cmd=\"bold\" aria-label=\"Bold\" title=\"Bold (Ctrl+B)\" aria-pressed=\"false\">B</button> <button type=\"button\" class=\"tb-btn tb-italic\" data-cmd=\"italic\" aria-label=\"Italic\" title=\"Italic (Ctrl+I)\" aria-pressed=\"false\">I</button> <button type=\"button\" class=\"tb-btn tb-underline\" data-cmd=\"underline\" aria-label=\"Underline\" title=\"Underline (Ctrl+U)\" aria-pressed=\"false\">U</button> <button type=\"button\" class=\"tb-btn tb-strike\" data-cmd=\"strikeThrough\" aria-label=\"Strikethrough\" title=\"Strikethrough\" aria-pressed=\"false\">S</button></div><span class=\"tb-sep\" aria-hidden=\"true\"></span><div class=\"tb-size-wrap\" title=\"Font size\"><button type=\"button\" class=\"tb-size-step\" data-size-step=\"-2\" aria-label=\"Decrease font size\">−</button> <input type=\"number\" class=\"tb-size\" min=\"10\" max=\"72\" step=\"1\" value=\"16\" aria-label=\"Font size in pixels\"> <button type=\"button\" class=\"tb-size-step\" data-size-step=\"2\" aria-label=\"Increase font size\">+</button></div><span class=\"tb-sep\" aria-hidden=\"true\"></span><div class=\"tb-group\"><button type=\"button\" class=\"tb-btn tb-heading\" data-block=\"H1\" aria-label=\"Heading 1\" title=\"Heading 1\" aria-pressed=\"false\">H1</button> <button type=\"button\" class=\"tb-btn tb-heading\" data-block=\"H2\" aria-label=\"Heading 2\" title=\"Heading 2\" aria-pressed=\"false\">H2</button></div><span class=\"tb-sep\" aria-hidden=\"true\"></span><div class=\"tb-group\"><button type=\"button\" class=\"tb-btn\" data-cmd=\"insertUnorderedList\" aria-label=\"Bullet list\" title=\"Bullet list\" aria-pressed=\"false\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -879,7 +892,7 @@ func DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) templ.
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 75, "</button> <button type=\"button\" class=\"tb-btn\" data-cmd=\"insertOrderedList\" aria-label=\"Numbered list\" title=\"Numbered list\" aria-pressed=\"false\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 76, "</button> <button type=\"button\" class=\"tb-btn\" data-cmd=\"insertOrderedList\" aria-label=\"Numbered list\" title=\"Numbered list\" aria-pressed=\"false\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -887,7 +900,7 @@ func DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) templ.
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 76, "</button> <button type=\"button\" class=\"tb-btn\" data-block=\"BLOCKQUOTE\" aria-label=\"Quote\" title=\"Quote\" aria-pressed=\"false\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 77, "</button> <button type=\"button\" class=\"tb-btn\" data-block=\"BLOCKQUOTE\" aria-label=\"Quote\" title=\"Quote\" aria-pressed=\"false\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -895,7 +908,7 @@ func DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) templ.
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 77, "</button> <button type=\"button\" class=\"tb-btn\" data-action=\"code\" aria-label=\"Inline code\" title=\"Inline code\" aria-pressed=\"false\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 78, "</button> <button type=\"button\" class=\"tb-btn\" data-action=\"code\" aria-label=\"Inline code\" title=\"Inline code\" aria-pressed=\"false\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -903,20 +916,20 @@ func DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) templ.
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 78, "</button></div><span class=\"grow\"></span> <span class=\"doc-status\" aria-live=\"polite\">Saved</span> <button type=\"button\" class=\"tb-btn\" data-copy-md=\"")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 79, "</button></div><span class=\"grow\"></span> <span class=\"doc-status\" aria-live=\"polite\">Saved</span> <button type=\"button\" class=\"tb-btn\" data-copy-md=\"")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			var templ_7745c5c3_Var38 string
-			templ_7745c5c3_Var38, templ_7745c5c3_Err = templruntime.NewAttributeExpression(docURL(d, "/export.md")).Resolve(ctx)
+			var templ_7745c5c3_Var39 string
+			templ_7745c5c3_Var39, templ_7745c5c3_Err = templruntime.NewAttributeExpression(docURL(d, "/export.md")).Resolve(ctx)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/views/docs.templ`, Line: 266, Col: 43}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/views/docs.templ`, Line: 267, Col: 43}
 			}
-			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var38)
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var39)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 79, "\" aria-label=\"Copy as Markdown\" title=\"Copy as Markdown\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 80, "\" aria-label=\"Copy as Markdown\" title=\"Copy as Markdown\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -924,33 +937,33 @@ func DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) templ.
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 80, "</button> <button type=\"button\" class=\"tb-btn\" data-export-md=\"")
-			if templ_7745c5c3_Err != nil {
-				return templ_7745c5c3_Err
-			}
-			var templ_7745c5c3_Var39 string
-			templ_7745c5c3_Var39, templ_7745c5c3_Err = templruntime.NewAttributeExpression(docURL(d, "/export.md")).Resolve(ctx)
-			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/views/docs.templ`, Line: 275, Col: 45}
-			}
-			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var39)
-			if templ_7745c5c3_Err != nil {
-				return templ_7745c5c3_Err
-			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 81, "\" data-filename=\"")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 81, "</button> <button type=\"button\" class=\"tb-btn\" data-export-md=\"")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 			var templ_7745c5c3_Var40 string
-			templ_7745c5c3_Var40, templ_7745c5c3_Err = templruntime.NewAttributeExpression(docFilename(d)).Resolve(ctx)
+			templ_7745c5c3_Var40, templ_7745c5c3_Err = templruntime.NewAttributeExpression(docURL(d, "/export.md")).Resolve(ctx)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/views/docs.templ`, Line: 276, Col: 35}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/views/docs.templ`, Line: 276, Col: 45}
 			}
 			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var40)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 82, "\" aria-label=\"Download Markdown\" title=\"Download .md\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 82, "\" data-filename=\"")
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			var templ_7745c5c3_Var41 string
+			templ_7745c5c3_Var41, templ_7745c5c3_Err = templruntime.NewAttributeExpression(docFilename(d)).Resolve(ctx)
+			if templ_7745c5c3_Err != nil {
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/views/docs.templ`, Line: 277, Col: 35}
+			}
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var41)
+			if templ_7745c5c3_Err != nil {
+				return templ_7745c5c3_Err
+			}
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 83, "\" aria-label=\"Download Markdown\" title=\"Download .md\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -958,20 +971,20 @@ func DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) templ.
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 83, "</button> <button type=\"button\" class=\"tb-btn tb-delete\" data-delete-url=\"")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 84, "</button> <button type=\"button\" class=\"tb-btn tb-delete\" data-delete-url=\"")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			var templ_7745c5c3_Var41 string
-			templ_7745c5c3_Var41, templ_7745c5c3_Err = templruntime.NewAttributeExpression(docURL(d, "")).ResolveURL(ctx)
+			var templ_7745c5c3_Var42 string
+			templ_7745c5c3_Var42, templ_7745c5c3_Err = templruntime.NewAttributeExpression(docURL(d, "")).ResolveURL(ctx)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/views/docs.templ`, Line: 285, Col: 36}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/views/docs.templ`, Line: 286, Col: 36}
 			}
-			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var41)
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var42)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 84, "\" aria-label=\"Delete note\" title=\"Delete note\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 85, "\" aria-label=\"Delete note\" title=\"Delete note\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -979,7 +992,7 @@ func DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) templ.
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 85, "<span class=\"tb-delete-label\">Delete?</span></button></div><div class=\"doc-canvas\"><div class=\"doc-sheet\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 86, "<span class=\"tb-delete-label\">Delete?</span></button></div><div class=\"doc-canvas\"><div class=\"doc-sheet\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -987,20 +1000,20 @@ func DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) templ.
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 86, "<input type=\"text\" class=\"doc-title\" name=\"title\" placeholder=\"Untitled\" autocomplete=\"off\" value=\"")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 87, "<input type=\"text\" class=\"doc-title\" name=\"title\" placeholder=\"Untitled\" autocomplete=\"off\" value=\"")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			var templ_7745c5c3_Var42 string
-			templ_7745c5c3_Var42, templ_7745c5c3_Err = templruntime.NewAttributeExpression(d.Title).Resolve(ctx)
+			var templ_7745c5c3_Var43 string
+			templ_7745c5c3_Var43, templ_7745c5c3_Err = templruntime.NewAttributeExpression(d.Title).Resolve(ctx)
 			if templ_7745c5c3_Err != nil {
-				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/views/docs.templ`, Line: 302, Col: 21}
+				return templ.Error{Err: templ_7745c5c3_Err, FileName: `internal/web/views/docs.templ`, Line: 303, Col: 21}
 			}
-			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var42)
+			_, templ_7745c5c3_Err = templ_7745c5c3_Buffer.WriteString(templ_7745c5c3_Var43)
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 87, "\"><div class=\"doc-body\" contenteditable=\"true\" role=\"textbox\" aria-multiline=\"true\" aria-label=\"Note content\" data-placeholder=\"Start writing...\" spellcheck=\"true\">")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 88, "\"><div class=\"doc-body\" contenteditable=\"true\" role=\"textbox\" aria-multiline=\"true\" aria-label=\"Note content\" data-placeholder=\"Start writing...\" spellcheck=\"true\">")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
@@ -1008,12 +1021,12 @@ func DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) templ.
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
-			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 88, "</div></div></div>")
+			templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 89, "</div></div></div>")
 			if templ_7745c5c3_Err != nil {
 				return templ_7745c5c3_Err
 			}
 		}
-		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 89, "</section>")
+		templ_7745c5c3_Err = templruntime.WriteString(templ_7745c5c3_Buffer, 90, "</section>")
 		if templ_7745c5c3_Err != nil {
 			return templ_7745c5c3_Err
 		}

@@ -186,6 +186,7 @@ templ DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) {
 		class="doc-pane"
 		if d != nil {
 			data-doc-id={ i64toa(d.ID) }
+			data-doc-version={ i64toa(d.Version) }
 		}
 		if focusTitle {
 			data-focus-title="true"

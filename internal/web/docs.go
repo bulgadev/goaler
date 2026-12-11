@@ -193,10 +193,25 @@ func (h *handler) updateDoc(w http.ResponseWriter, r *http.Request) {
 	}
 	title := strings.TrimSpace(r.FormValue("title"))
 	content := r.FormValue("content")
-	if _, err := h.userStore(r).UpdateDoc(id, title, content); err != nil {
+	us := h.userStore(r)
+	var d *store.Doc
+	// With a version, only save over what this page loaded (409 otherwise);
+	// without one, overwrite (the user chose to keep their copy).
+	if base, err := strconv.ParseInt(r.FormValue("version"), 10, 64); err == nil {
+		d, err = us.UpdateDocIfVersion(id, title, content, base)
+		if errors.Is(err, store.ErrConflict) {
+			w.WriteHeader(http.StatusConflict)
+			return
+		}
+		if err != nil {
+			fail(w, r, err)
+			return
+		}
+	} else if d, err = us.UpdateDoc(id, title, content); err != nil {
 		fail(w, r, err)
 		return
 	}
+	w.Header().Set("X-Doc-Version", strconv.FormatInt(d.Version, 10))
 	w.WriteHeader(http.StatusNoContent)
 }
 
