@@ -107,6 +107,11 @@ func writeSanitized(buf *bytes.Buffer, n *html.Node) {
 		if n.DataAtom == atom.Br || n.DataAtom == atom.Hr {
 			return
 		}
+		if n.DataAtom == atom.Pre {
+			// Parsers drop one newline right after <pre>; writing one keeps a
+			// leading newline in the content from being eaten on every save.
+			buf.WriteByte('\n')
+		}
 		for c := n.FirstChild; c != nil; c = c.NextSibling {
 			writeSanitized(buf, c)
 		}

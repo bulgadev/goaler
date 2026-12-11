@@ -50,6 +50,7 @@ type handler struct {
 	publicURL   string
 	githubURL   string
 	trustProxy  bool
+	idem        *idemCache
 }
 
 type Option func(*handler)
@@ -91,6 +92,7 @@ func NewHandler(s *store.Store, opts ...Option) http.Handler {
 		auth:        auth.New(s),
 		allowSignup: true,
 		githubURL:   "https://github.com/bulgadev/goaler",
+		idem:        newIdemCache(),
 	}
 	for _, o := range opts {
 		o(h)
@@ -125,8 +127,13 @@ func NewHandler(s *store.Store, opts ...Option) http.Handler {
 	h.routesDocs(mux)
 	h.routesSettings(mux)
 
+	// The app API authenticates with Bearer tokens only (no cookies), so it
+	// sits beside the cookie/passcode gate rather than behind it.
+	root := http.NewServeMux()
+	root.Handle(apiPrefix+"/", h.api())
 	// Security headers -> body limit -> cross-origin check -> auth & PIN gate.
-	return h.securityHeaders(h.limitBody(http.NewCrossOriginProtection().Handler(h.gate(mux))))
+	root.Handle("/", http.NewCrossOriginProtection().Handler(h.gate(mux)))
+	return h.securityHeaders(h.limitBody(root))
 }
 
 // ---- middleware & helpers ----

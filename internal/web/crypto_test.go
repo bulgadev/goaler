@@ -314,6 +314,133 @@ func TestLegacyLoginUpgradesAndShowsRecoveryKey(t *testing.T) {
 	}
 }
 
+func TestAPIRecoveryKeyFlows(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "web.db")
+	_, h := newServerAt(t, path)
+	anon := &apiClient{t: t, h: h}
+
+	var sess apiSession
+	anon.json("POST", "/signup", map[string]string{"username": "alice", "password": "password123", "email": "a@example.com"}, http.StatusCreated, &sess)
+	if _, err := vault.ParseRecoveryKey(sess.RecoveryKey); err != nil || sess.User.Email != "a@example.com" {
+		t.Fatalf("signup recovery_key %q: %v", sess.RecoveryKey, err)
+	}
+	c := &apiClient{t: t, h: h, token: sess.Token}
+	c.json("POST", "/goals", map[string]any{"title": "API goal", "kind": "daily"}, http.StatusCreated, nil)
+
+	var login map[string]any
+	anon.json("POST", "/login", map[string]string{"username": "alice", "password": "password123"}, http.StatusOK, &login)
+	if _, ok := login["recovery_key"]; ok {
+		t.Fatal("ordinary login must not return a recovery key")
+	}
+
+	// Regenerate.
+	c.json("POST", "/me/recovery-key", map[string]string{"current_password": "wrong-one"}, http.StatusForbidden, nil)
+	var regen map[string]string
+	c.json("POST", "/me/recovery-key", map[string]string{"current_password": "password123"}, http.StatusOK, &regen)
+	if regen["recovery_key"] == "" || regen["recovery_key"] == sess.RecoveryKey {
+		t.Fatalf("regenerated = %+v", regen)
+	}
+
+	// Recover.
+	_, wrongKey, _ := vault.NewRecoveryKey()
+	anon.json("POST", "/recover", map[string]string{"username": "alice", "recovery_key": sess.RecoveryKey, "new_password": "new-password-1"}, http.StatusUnauthorized, nil)
+	anon.json("POST", "/recover", map[string]string{"username": "alice", "recovery_key": "nope", "new_password": "new-password-1"}, http.StatusBadRequest, nil)
+	anon.json("POST", "/recover", map[string]string{"username": "alice", "recovery_key": regen["recovery_key"], "new_password": "short"}, http.StatusBadRequest, nil)
+	var rec apiSession
+	anon.json("POST", "/recover", map[string]string{"username": "alice", "recovery_key": regen["recovery_key"], "new_password": "new-password-1"}, http.StatusOK, &rec)
+	if rec.Token == "" || rec.RecoveryKey == "" || rec.RecoveryKey == regen["recovery_key"] {
+		t.Fatalf("recover = %+v", rec)
+	}
+	c.json("GET", "/me", nil, http.StatusUnauthorized, nil) // revoked
+	c.token = rec.Token
+	var today struct {
+		Goals []apiGoal `json:"goals"`
+	}
+	c.json("GET", "/today", nil, http.StatusOK, &today)
+	if len(today.Goals) != 1 || today.Goals[0].Title != "API goal" {
+		t.Fatalf("data after API recovery = %+v", today)
+	}
+	for range 5 {
+		anon.do("POST", "/recover", map[string]string{"username": "alice", "recovery_key": wrongKey, "new_password": "new-password-1"})
+	}
+	if r := anon.do("POST", "/recover", map[string]string{"username": "alice", "recovery_key": rec.RecoveryKey, "new_password": "new-password-1"}); r.Code != http.StatusTooManyRequests || r.Header().Get("Retry-After") == "" {
+		t.Fatalf("API recovery throttle = %d", r.Code)
+	}
+	assertNotOnDisk(t, rawDB(t, path), "a@example.com", "API goal", rec.RecoveryKey, regen["recovery_key"])
+}
+
+func TestAPILegacyLoginReturnsRecoveryKey(t *testing.T) {
+	path, h := legacyServer(t)
+	anon := &apiClient{t: t, h: h}
+	(&apiClient{t: t, h: h, token: "legacy-session"}).json("GET", "/me", nil, http.StatusUnauthorized, nil)
+	var sess apiSession
+	anon.json("POST", "/login", map[string]string{"username": "legacy", "password": "legacy-password"}, http.StatusOK, &sess)
+	if sess.RecoveryKey == "" || sess.User.Email != "legacy@example.com" {
+		t.Fatalf("legacy API login = %+v", sess)
+	}
+	c := &apiClient{t: t, h: h, token: sess.Token}
+	var today struct {
+		Notes []apiNote `json:"notes"`
+	}
+	c.json("GET", "/today", nil, http.StatusOK, &today)
+	if len(today.Notes) != 1 || today.Notes[0].Body != "old body" {
+		t.Fatalf("legacy notes via API = %+v", today)
+	}
+	var updated apiUser
+	c.json("PATCH", "/me", map[string]string{"email": "moved@example.com"}, http.StatusOK, &updated)
+	if updated.Email != "moved@example.com" {
+		t.Fatalf("PATCH /me = %+v", updated)
+	}
+	assertNotOnDisk(t, rawDB(t, path), "moved@example.com", "legacy@example.com", "old body", sess.RecoveryKey)
+}
+
+// The idempotency cache keeps created-item responses for a day; it must hold
+// them only as ciphertext under the user's DEK.
+func TestIdempotencyCacheHoldsOnlyCiphertext(t *testing.T) {
+	h := &handler{idem: newIdemCache()}
+	dek, _ := vault.NewKey()
+	other, _ := vault.NewKey()
+	create := h.idempotent(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusCreated, map[string]string{"title": "Top secret goal"})
+	})
+	call := func(key []byte) *httptest.ResponseRecorder {
+		req := withUser(httptest.NewRequest("POST", "/api/v1/goals", nil), &store.User{ID: 7}, key)
+		req.Header.Set("Idempotency-Key", "k-1")
+		rec := httptest.NewRecorder()
+		create(rec, req)
+		return rec
+	}
+	if r := call(dek); r.Code != http.StatusCreated {
+		t.Fatalf("create = %d", r.Code)
+	}
+	for _, e := range h.idem.entries {
+		if !vault.IsEncrypted(e.sealed) || strings.Contains(e.sealed, "Top secret") {
+			t.Fatalf("cached body not sealed: %q", e.sealed)
+		}
+	}
+	if r := call(dek); r.Code != http.StatusCreated || r.Header().Get("Idempotent-Replayed") != "true" ||
+		!strings.Contains(r.Body.String(), "Top secret goal") {
+		t.Fatalf("replay = %d %q", r.Code, r.Body.String())
+	}
+	if r := call(other); r.Code != http.StatusConflict || strings.Contains(r.Body.String(), "Top secret") {
+		t.Fatalf("replay with another key = %d %q", r.Code, r.Body.String())
+	}
+	// A DEK zeroed while still referenced fails closed: no replay, and
+	// nothing gets cached under the all-zero key.
+	zeroed := make([]byte, vault.KeySize)
+	if r := call(zeroed); r.Code != http.StatusConflict || strings.Contains(r.Body.String(), "Top secret") {
+		t.Fatalf("replay with zeroed key = %d %q", r.Code, r.Body.String())
+	}
+	req := withUser(httptest.NewRequest("POST", "/api/v1/goals", nil), &store.User{ID: 7}, zeroed)
+	req.Header.Set("Idempotency-Key", "k-2")
+	create(httptest.NewRecorder(), req)
+	for k := range h.idem.entries {
+		if strings.HasSuffix(k, " k-2") {
+			t.Fatal("response cached under a zeroed key")
+		}
+	}
+}
+
 var ackKeyIDRe = regexp.MustCompile(`name="key_id" value="([0-9a-f]+)"`)
 
 // shownKeyID returns the acknowledgement ID on a one-time recovery-key page.
@@ -414,5 +541,59 @@ func TestAckRedirectStaysOnSite(t *testing.T) {
 		if got := localRedirect(in); got != want {
 			t.Errorf("localRedirect(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestAPIRecoveryKeyAck(t *testing.T) {
+	_, h := newTestServer(t)
+	anon := &apiClient{t: t, h: h}
+	var sess apiSession
+	anon.json("POST", "/signup", map[string]string{"username": "bob", "password": "password123"}, http.StatusCreated, &sess)
+	if sess.RecoveryKey == "" || sess.RecoveryKeyID == "" || !sess.User.RecoveryKeyPending {
+		t.Fatalf("signup = %+v", sess)
+	}
+	c := &apiClient{t: t, h: h, token: sess.Token}
+	var me apiUser
+	c.json("GET", "/me", nil, http.StatusOK, &me)
+	if !me.RecoveryKeyPending {
+		t.Fatal("GET /me should report the unacknowledged key")
+	}
+	(&apiClient{t: t, h: h}).json("POST", "/me/recovery-key/ack", nil, http.StatusUnauthorized, nil)
+	c.json("POST", "/me/recovery-key/ack", map[string]string{"recovery_key_id": sess.RecoveryKeyID}, http.StatusNoContent, nil)
+	c.json("GET", "/me", nil, http.StatusOK, &me)
+	if me.RecoveryKeyPending {
+		t.Fatal("still pending after ack")
+	}
+
+	var regen map[string]string
+	c.json("POST", "/me/recovery-key", map[string]string{"current_password": "password123"}, http.StatusOK, &regen)
+	if regen["recovery_key_id"] == "" || regen["recovery_key_id"] == sess.RecoveryKeyID {
+		t.Fatalf("regenerate = %+v", regen)
+	}
+	c.json("POST", "/me/recovery-key/ack", map[string]string{"recovery_key_id": sess.RecoveryKeyID}, http.StatusNoContent, nil)
+	if c.json("GET", "/me", nil, http.StatusOK, &me); !me.RecoveryKeyPending {
+		t.Fatal("stale ack cleared the regenerated key")
+	}
+	// No body (a client that doesn't track IDs) acknowledges the current key.
+	c.json("POST", "/me/recovery-key/ack", nil, http.StatusNoContent, nil)
+	if c.json("GET", "/me", nil, http.StatusOK, &me); me.RecoveryKeyPending {
+		t.Fatal("ack without body did not clear")
+	}
+}
+
+// An app build that predates recovery keys drops recovery_key on the
+// floor. The account stays flagged, and the web app warns on next visit.
+func TestOldAppLegacyLoginIsCaughtByWebBanner(t *testing.T) {
+	_, h := legacyServer(t)
+	var old struct {
+		Token string `json:"token"`
+	}
+	(&apiClient{t: t, h: h}).json("POST", "/login", map[string]string{"username": "legacy", "password": "legacy-password"}, http.StatusOK, &old)
+	rec := postForm(t, h, "/login", url.Values{"username": {"legacy"}, "password": {"legacy-password"}})
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("web login after app upgrade = %d", rec.Code)
+	}
+	if !hasKeyBanner(t, h, "/", cookieNamed(rec, sessionCookie)) {
+		t.Fatal("web shows no warning for a recovery key the app never displayed")
 	}
 }
