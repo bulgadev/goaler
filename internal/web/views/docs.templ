@@ -6,22 +6,23 @@ import (
 	"goaler/internal/store"
 )
 
-templ DocsPage(p store.Points, roots []*store.FolderNode, rootDocs []*store.Doc, folders []store.FolderOption, active *store.Doc, nativeExport bool) {
+// DocsPage renders the notes workspace. showDoc (a specific note was requested)
+// decides what phones show: the open note, or the list of notes.
+templ DocsPage(p store.Points, roots []*store.FolderNode, rootDocs []*store.Doc, folders []store.FolderOption, active *store.Doc, nativeExport bool, showDoc bool) {
 	<!DOCTYPE html>
 	<html lang="en">
 		@head("Notes · Goaler")
 		<body class="docs-page" data-native-export={ boolStr(nativeExport) }>
 			@topBar("docs", p)
 			@recoveryBanner()
-			@DocsWorkspace(roots, rootDocs, folders, active, false)
+			@DocsWorkspace(roots, rootDocs, folders, active, false, showDoc)
 			<script src="/static/docs.js"></script>
 		</body>
 	</html>
 }
 
-templ DocsWorkspace(roots []*store.FolderNode, rootDocs []*store.Doc, folders []store.FolderOption, active *store.Doc, focusTitle bool) {
-	<div id="docs-app" class="docs-app">
-		<div class="doc-backdrop" data-close-sidebar></div>
+templ DocsWorkspace(roots []*store.FolderNode, rootDocs []*store.Doc, folders []store.FolderOption, active *store.Doc, focusTitle bool, showDoc bool) {
+	<div id="docs-app" class={ "docs-app", templ.KV("show-doc", showDoc && active != nil) }>
 		<aside class="doc-sidebar" aria-label="Notes list">
 			<div class="doc-sidebar-head">
 				<button
@@ -73,6 +74,7 @@ templ folderTreeNode(node *store.FolderNode, activeID int64) {
 	<div class="folder-branch" data-folder-id={ i64toa(node.Folder.ID) }>
 		<div
 			class="folder-row"
+			tabindex="-1"
 			draggable="true"
 			data-folder-id={ i64toa(node.Folder.ID) }
 			data-depth={ itoa(node.Depth) }
@@ -194,14 +196,7 @@ templ DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) {
 	>
 		if d == nil {
 			<div class="doc-empty">
-				<div class="doc-toolbar doc-toolbar-mobile-only">
-					<button type="button" class="tb-btn sidebar-toggle" data-toggle-sidebar aria-label="Notes list" title="Notes list">
-						@icon("menu")
-					</button>
-				</div>
 				<div class="doc-empty-inner">
-					@icon("note")
-					<p>No notes yet</p>
 					<button
 						type="button"
 						class="new-doc-cta"
@@ -216,9 +211,10 @@ templ DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) {
 			</div>
 		} else {
 			<div class="doc-toolbar" role="toolbar" aria-label="Formatting">
-				<button type="button" class="tb-btn sidebar-toggle" data-toggle-sidebar aria-label="Notes list" title="Notes list">
-					@icon("menu")
-				</button>
+				<a class="tb-btn doc-back" href="/docs" data-doc-back aria-label="Notes">
+					@icon("back")
+				</a>
+				<div class="doc-format">
 				<div class="tb-group">
 					<button type="button" class="tb-btn tb-bold" data-cmd="bold" aria-label="Bold" title="Bold (Ctrl+B)" aria-pressed="false">B</button>
 					<button type="button" class="tb-btn tb-italic" data-cmd="italic" aria-label="Italic" title="Italic (Ctrl+I)" aria-pressed="false">I</button>
@@ -258,6 +254,7 @@ templ DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) {
 					<button type="button" class="tb-btn" data-action="code" aria-label="Inline code" title="Inline code" aria-pressed="false">
 						@icon("code")
 					</button>
+				</div>
 				</div>
 				<span class="grow"></span>
 				<span class="doc-status" aria-live="polite">Saved</span>

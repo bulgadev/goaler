@@ -112,7 +112,7 @@ func (h *handler) renderDocsPage(w http.ResponseWriter, r *http.Request, selecte
 	if active == nil && len(docs) > 0 {
 		active = docs[0]
 	}
-	render(w, r, views.DocsPage(pts, roots, rootDocs, opts, active, isDesktopRequest(r)))
+	render(w, r, views.DocsPage(pts, roots, rootDocs, opts, active, isDesktopRequest(r), selectedID > 0))
 }
 
 func (h *handler) docsPage(w http.ResponseWriter, r *http.Request) {
@@ -182,7 +182,7 @@ func (h *handler) createDoc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("HX-Push-Url", fmt.Sprintf("/docs/%d", d.ID))
-	render(w, r, views.DocsWorkspace(roots, rootDocs, opts, d, true))
+	render(w, r, views.DocsWorkspace(roots, rootDocs, opts, d, true, true))
 }
 
 func (h *handler) updateDoc(w http.ResponseWriter, r *http.Request) {
@@ -274,14 +274,14 @@ func (h *handler) deleteDoc(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
+	// Same view as GET /docs: phones go back to the list, wider screens
+	// open the most recent note.
 	var active *store.Doc
 	if len(docs) > 0 {
 		active = docs[0]
-		w.Header().Set("HX-Push-Url", fmt.Sprintf("/docs/%d", active.ID))
-	} else {
-		w.Header().Set("HX-Push-Url", "/docs")
 	}
-	render(w, r, views.DocsWorkspace(roots, rootDocs, opts, active, false))
+	w.Header().Set("HX-Push-Url", "/docs")
+	render(w, r, views.DocsWorkspace(roots, rootDocs, opts, active, false, false))
 }
 
 // ---- folders ----

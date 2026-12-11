@@ -75,6 +75,18 @@ templ NoteDialog(n *store.Note) {
 			</div>
 			<span class="grow"></span>
 			if n != nil {
+				<button
+					type="button"
+					class="icon-btn pin-toggle"
+					aria-label="Pin"
+					title="Pin"
+					aria-pressed={ boolStr(n.Pinned) }
+					hx-post={ noteURL(n, "/pin") }
+					hx-target="#notes"
+					hx-swap="outerHTML"
+				>
+					@icon("pin")
+				</button>
 				<button type="button" class="icon-btn" aria-label="Delete" title="Delete" hx-delete={ noteURL(n, "") } hx-target="#notes" hx-swap="outerHTML">
 					@icon("trash")
 				</button>

@@ -5,7 +5,7 @@ templ HomePage(d HomeData) {
 	<html lang="en">
 		<head>
 			<meta charset="utf-8"/>
-			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			@viewport()
 			<title>Goaler - Goals, notes, and docs in one place</title>
 			<meta name="description" content="Goals that pay out points, quick colored notes, and a folder-based rich-text editor with Markdown export. Open source and self-hostable in one Docker container."/>
 			if d.PublicURL != "" {
@@ -21,8 +21,7 @@ templ HomePage(d HomeData) {
 			<meta name="twitter:card" content="summary_large_image"/>
 			<meta name="twitter:title" content="Goaler - Goals, notes, and docs in one place"/>
 			<meta name="twitter:description" content="Goals that pay out points, quick colored notes, and long-form docs with folders and Markdown export."/>
-			<meta name="theme-color" content="#fbbc04"/>
-			<link rel="icon" href="/static/icon.svg"/>
+			@appIcons("#fbbc04")
 			<link rel="stylesheet" href="/static/app.css"/>
 			@templ.Raw(homeJSONLD(d))
 		</head>

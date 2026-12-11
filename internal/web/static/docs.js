@@ -94,9 +94,17 @@
     el.classList.toggle('saving', saving);
   }
 
-  function closeSidebar() {
-    getApp()?.classList.remove('sidebar-open');
+  // Phones show either the list of notes or the open note (CSS keys off .show-doc).
+  function showDoc(on) {
+    getApp()?.classList.toggle('show-doc', on);
   }
+
+  // Phone layout: the list and the open note are separate screens.
+  const phone = () => matchMedia('(max-width: 720px)').matches;
+  const onList = () => phone() && !getApp()?.classList.contains('show-doc');
+  // Set when a note is opened from the phone list; the history entry htmx
+  // pushes for it is then tagged so Back knows the list is right behind it.
+  let openingFromList = false;
 
   function cleanHTMLForSave(el) {
     if (!el) return '';
@@ -1068,7 +1076,7 @@
     if (toolbar) {
       toolbar.addEventListener('mousedown', (e) => {
         const btn = e.target.closest('button');
-        if (btn && !btn.classList.contains('tb-delete') && !btn.hasAttribute('data-toggle-sidebar')) {
+        if (btn && !btn.classList.contains('tb-delete')) {
           e.preventDefault();
         }
       });
@@ -1154,8 +1162,6 @@
         e.preventDefault();
         saveNow(false);
       }
-    } else if (e.key === 'Escape') {
-      closeSidebar();
     }
   });
 
@@ -1173,12 +1179,17 @@
   });
 
   document.addEventListener('click', (e) => {
-    if (e.target.closest('[data-toggle-sidebar]')) {
-      getApp()?.classList.toggle('sidebar-open');
-      return;
-    }
-    if (e.target.closest('[data-close-sidebar]')) {
-      closeSidebar();
+    // Back to the list (phones). Pop the entry htmx pushed when the note was
+    // opened, so the system back gesture and this button stay in sync.
+    if (e.target.closest('[data-doc-back]')) {
+      if (dirty) saveNow(false);
+      if (history.state?.fromList) {
+        e.preventDefault();
+        history.back(); // handled without a reload, see popstate below
+      } else if (dirty || hasUnsafePendingSave()) {
+        // A full navigation would cut off the save; keepalive survives it.
+        saveNow(true);
+      }
       return;
     }
 
@@ -1194,7 +1205,6 @@
       const folderId = newDocIn.dataset.newDocIn;
       if (dirty) saveNow(false);
       expandFolder(folderId);
-      closeSidebar();
       htmx.ajax('POST', '/docs', {
         target: '#docs-app',
         swap: 'outerHTML',
@@ -1248,11 +1258,18 @@
       return;
     }
 
+    if (e.target.closest('.new-doc-btn, .new-doc-cta, [data-new-doc-in]') && onList()) {
+      openingFromList = true;
+    }
+
     const item = e.target.closest('.doc-item');
     if (item) {
-      closeSidebar();
+      // htmx loads the note and pushes its URL; phones switch to it once it
+      // has arrived (afterSwap), so the previous note is never editable.
+      if (onList()) openingFromList = true;
       if (item.dataset.docId === currentDocId) {
         e.preventDefault();
+        showDoc(true);
         return;
       }
       if (dirty) saveNow(false);
@@ -1352,6 +1369,9 @@
 
   document.body.addEventListener('htmx:afterSwap', (e) => {
     const id = e.detail.target?.id;
+    // htmx applies the new #docs-app class only at settle; a freshly created
+    // note must be visible now so its title can take focus.
+    if (id === 'doc-pane' || (id === 'docs-app' && getPane()?.dataset.focusTitle === 'true')) showDoc(true);
     if (id === 'doc-pane' || id === 'docs-app') {
       bindPane();
       anim(getPane()?.querySelector('.doc-sheet, .doc-empty-inner'), [
@@ -1386,6 +1406,21 @@
     bindPane();
     applyCollapseState();
   });
+
+  // Tag the entry htmx pushed for a note opened from the phone list.
+  document.body.addEventListener('htmx:pushedIntoHistory', () => {
+    if (!openingFromList) return;
+    openingFromList = false;
+    history.replaceState({ ...history.state, fromList: true }, '');
+  });
+  // Back to /docs on a phone just shows the list again. Runs in the capture
+  // phase so htmx's own popstate handler (a full reload) never sees it.
+  window.addEventListener('popstate', (e) => {
+    if (location.pathname !== '/docs' || !getApp()) return;
+    e.stopImmediatePropagation();
+    if (dirty) saveNow(false);
+    showDoc(false);
+  }, true);
 
   bindPane();
   applyCollapseState();

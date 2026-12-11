@@ -5,14 +5,33 @@ import "goaler/internal/store"
 templ head(title string) {
 	<head>
 		<meta charset="utf-8"/>
-		<meta name="viewport" content="width=device-width, initial-scale=1"/>
+		@viewport()
 		<title>{ title }</title>
 		<meta name="robots" content="noindex, nofollow"/>
-		<link rel="icon" href="/static/icon.svg"/>
+		@appIcons("#ffffff")
 		<link rel="stylesheet" href="/static/app.css"/>
 		<meta name="htmx-config" content='{"historyCacheSize":0,"refreshOnHistoryMiss":true,"allowEval":false}'/>
 		<script src="/static/htmx.min.js"></script>
+		<script src="/static/viewport.js" defer></script>
 	</head>
+}
+
+// viewport keeps content clear of notches (viewport-fit) and shrinks the layout
+// when the on-screen keyboard opens, so bottom bars stay above it.
+templ viewport() {
+	<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"/>
+}
+
+// appIcons makes the app installable from the browser (Add to Home Screen).
+templ appIcons(themeColor string) {
+	<link rel="icon" href="/static/icon.svg"/>
+	<link rel="manifest" href="/static/manifest.webmanifest"/>
+	<link rel="apple-touch-icon" href="/static/apple-touch-icon.png"/>
+	<meta name="theme-color" content={ themeColor }/>
+	<meta name="mobile-web-app-capable" content="yes"/>
+	<meta name="apple-mobile-web-app-capable" content="yes"/>
+	<meta name="apple-mobile-web-app-title" content="Goaler"/>
+	<meta name="apple-mobile-web-app-status-bar-style" content="default"/>
 }
 
 // recoveryBanner warns while the user's recovery key has not been confirmed

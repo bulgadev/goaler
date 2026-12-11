@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io/fs"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"strconv"
@@ -23,6 +24,11 @@ import (
 
 //go:embed static
 var staticFS embed.FS
+
+func init() {
+	// Not in Go's built-in table, and slim containers have no /etc/mime.types.
+	_ = mime.AddExtensionType(".webmanifest", "application/manifest+json")
+}
 
 const (
 	sessionCookie = "goaler_session"

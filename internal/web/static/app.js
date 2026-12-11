@@ -230,6 +230,14 @@
     if (card && !e.target.closest('.pin')) htmx.trigger(card, 'open-note');
   });
 
+  // The pin in the note popup flips in place; the grid behind it re-renders.
+  document.body.addEventListener('htmx:afterRequest', (e) => {
+    const btn = e.detail.elt;
+    if (e.detail.successful && btn?.classList?.contains('pin-toggle')) {
+      btn.setAttribute('aria-pressed', String(btn.getAttribute('aria-pressed') !== 'true'));
+    }
+  });
+
   // Ctrl/Cmd+Enter saves the note popup.
   modal.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;

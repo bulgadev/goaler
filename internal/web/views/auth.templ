@@ -5,7 +5,7 @@ templ AuthPage(d AuthPageData) {
 	<html lang="en">
 		<head>
 			<meta charset="utf-8"/>
-			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			@viewport()
 			if d.Mode == "signup" {
 				<title>Create account · Goaler</title>
 			} else if d.Mode == "recover" {
@@ -14,7 +14,7 @@ templ AuthPage(d AuthPageData) {
 				<title>Sign in · Goaler</title>
 			}
 			<meta name="robots" content="noindex, nofollow"/>
-			<link rel="icon" href="/static/icon.svg"/>
+			@appIcons("#ffffff")
 			<link rel="stylesheet" href="/static/app.css"/>
 		</head>
 		<body class="auth-body">
@@ -118,10 +118,10 @@ templ RecoveryKeyPage(d RecoveryKeyData) {
 	<html lang="en">
 		<head>
 			<meta charset="utf-8"/>
-			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			@viewport()
 			<title>Recovery key · Goaler</title>
 			<meta name="robots" content="noindex, nofollow"/>
-			<link rel="icon" href="/static/icon.svg"/>
+			@appIcons("#ffffff")
 			<link rel="stylesheet" href="/static/app.css"/>
 		</head>
 		<body class="auth-body">
