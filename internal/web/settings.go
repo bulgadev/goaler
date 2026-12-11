@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"goaler/internal/auth"
 	"goaler/internal/store"
@@ -21,6 +22,7 @@ func (h *handler) routesSettings(mux *http.ServeMux) {
 	mux.HandleFunc("GET /settings", h.settings)
 	mux.HandleFunc("POST /settings/profile", h.updateProfile)
 	mux.HandleFunc("POST /settings/password", h.updatePassword)
+	mux.HandleFunc("POST /settings/recovery-key", h.regenerateRecoveryKey)
 	mux.HandleFunc("GET /settings/passcode", h.passcodePage) // set or change
 	mux.HandleFunc("GET /settings/passcode/off", h.passcodeOffPage)
 	mux.HandleFunc("POST /settings/passcode", h.setPasscode)
@@ -33,6 +35,11 @@ func (h *handler) verifyPIN(w http.ResponseWriter, r *http.Request, field string
 	u := currentUser(r)
 	ok, wait, err := h.auth.CheckPIN(u.ID, r.FormValue(field))
 	switch {
+	case errors.Is(err, auth.ErrPINSignedOut):
+		h.clearLoginCookie(w, r)
+		h.clearPINCookie(w, r)
+		w.Header().Set("HX-Redirect", "/login")
+		w.WriteHeader(http.StatusUnauthorized)
 	case err != nil:
 		fail(w, r, err)
 	case ok:
@@ -102,7 +109,7 @@ func (h *handler) updateProfile(w http.ResponseWriter, r *http.Request) {
 		h.renderSettings(w, r, u, "", "Invalid timezone selected.")
 		return
 	}
-	updated, err := h.s.UpdateUserProfile(u.ID, email, tz)
+	updated, err := h.userStore(r).UpdateProfile(email, tz)
 	if err != nil {
 		fail(w, r, err)
 		return
@@ -122,16 +129,10 @@ func (h *handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tok, wait, err := h.auth.ChangePassword(u.ID, cur, next)
+	if h.passwordCheckFailed(w, r, u, wait, err) {
+		return
+	}
 	switch {
-	case wait > 0:
-		w.Header().Set("Retry-After", strconv.Itoa(int(math.Ceil(wait.Seconds()))))
-		w.WriteHeader(http.StatusTooManyRequests)
-		h.renderSettings(w, r, u, "", fmt.Sprintf("Too many incorrect passwords. Try again in %d minute(s).", max(int(math.Ceil(wait.Minutes())), 1)))
-		return
-	case errors.Is(err, auth.ErrInvalidCredentials):
-		w.WriteHeader(http.StatusUnauthorized)
-		h.renderSettings(w, r, u, "", "Current password is incorrect.")
-		return
 	case errors.Is(err, auth.ErrInvalidPassword):
 		w.WriteHeader(http.StatusBadRequest)
 		h.renderSettings(w, r, u, "", "Password must be 8 to 72 characters.")
@@ -143,6 +144,41 @@ func (h *handler) updatePassword(w http.ResponseWriter, r *http.Request) {
 	// Every session (including this one) was revoked; rotate this browser onto the new one.
 	h.setLoginCookie(w, r, tok)
 	h.renderSettings(w, r, u, "Password updated. Other sessions have been signed out.", "")
+}
+
+// passwordCheckFailed renders Settings with the error for a failed
+// current-password check (lockout, wrong password, concurrent change).
+func (h *handler) passwordCheckFailed(w http.ResponseWriter, r *http.Request, u *store.User, wait time.Duration, err error) bool {
+	switch {
+	case wait > 0:
+		retryAfter(w, wait)
+		w.WriteHeader(http.StatusTooManyRequests)
+		h.renderSettings(w, r, u, "", fmt.Sprintf("Too many incorrect passwords. Try again in %d minute(s).", minutes(wait)))
+	case errors.Is(err, auth.ErrInvalidCredentials):
+		w.WriteHeader(http.StatusUnauthorized)
+		h.renderSettings(w, r, u, "", "Current password is incorrect.")
+	case errors.Is(err, auth.ErrBusy):
+		w.WriteHeader(http.StatusConflict)
+		h.renderSettings(w, r, u, "", "Your account changed in another window. Try again.")
+	default:
+		return false
+	}
+	return true
+}
+
+// regenerateRecoveryKey replaces the recovery key after a password check and
+// shows the new one once. The old key stops working immediately.
+func (h *handler) regenerateRecoveryKey(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	key, wait, err := h.auth.RegenerateRecoveryKey(u.ID, r.FormValue("current_password"))
+	if h.passwordCheckFailed(w, r, u, wait, err) {
+		return
+	}
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	h.renderRecoveryKey(w, r, views.RecoveryKeyData{Key: key.Key, KeyID: key.ID, Reason: "rotated", Next: "/settings"})
 }
 
 func (h *handler) passcodePage(w http.ResponseWriter, r *http.Request) {

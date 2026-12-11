@@ -72,18 +72,49 @@ func (u *UserStore) periodStart(k Kind) time.Time {
 	return time.Unix(0, 0)
 }
 
+// PeriodEnd is when a goal of kind k resets (done/count go back to zero):
+// next local midnight for daily and repeat, next Monday 00:00 for weekly,
+// zero time for once goals, which never reset.
+func (u *UserStore) PeriodEnd(k Kind) time.Time {
+	now := u.now()
+	switch k {
+	case KindDaily, KindRepeat:
+		return startOfDay(now).AddDate(0, 0, 1)
+	case KindWeekly:
+		return startOfWeek(now).AddDate(0, 0, 7)
+	}
+	return time.Time{}
+}
+
 func (u *UserStore) CreateGoal(title string, kind Kind, points int) (*Goal, error) {
 	if !kind.Valid() {
 		return nil, fmt.Errorf("invalid kind %q", kind)
 	}
-	res, err := u.s.db.Exec(
+	if _, err := u.key(); err != nil {
+		return nil, err
+	}
+	tx, err := u.s.db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("insert goal: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(
 		`INSERT INTO goals(user_id, title, kind, points, created_at) VALUES (?,?,?,?,?)`,
-		u.userID, title, kind, points, u.s.now().Unix(),
+		u.userID, "", kind, points, u.s.now().Unix(),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert goal: %w", err)
 	}
-	id, _ := res.LastInsertId()
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, fmt.Errorf("insert goal: %w", err)
+	}
+	if err := u.sealColumns(tx, "goals", id, []string{"title"}, []string{title}); err != nil {
+		return nil, fmt.Errorf("insert goal: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("insert goal: %w", err)
+	}
 	return u.Goal(id)
 }
 
@@ -91,9 +122,13 @@ func (u *UserStore) UpdateGoal(id int64, title string, kind Kind, points int) (*
 	if !kind.Valid() {
 		return nil, fmt.Errorf("invalid kind %q", kind)
 	}
+	sealed, err := u.seal("goals", "title", id, title)
+	if err != nil {
+		return nil, err
+	}
 	res, err := u.s.db.Exec(
 		`UPDATE goals SET title=?, kind=?, points=? WHERE id=? AND user_id=?`,
-		title, kind, points, id, u.userID,
+		sealed, kind, points, id, u.userID,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("update goal: %w", err)
@@ -110,22 +145,38 @@ func (u *UserStore) DeleteGoal(id int64) error {
 }
 
 func (u *UserStore) Goal(id int64) (*Goal, error) {
-	g := &Goal{}
-	var created int64
-	err := u.s.db.QueryRow(
+	if _, err := u.key(); err != nil {
+		return nil, err
+	}
+	g, err := u.scanGoal(u.s.db.QueryRow(
 		`SELECT id, title, kind, points, created_at FROM goals WHERE id=? AND user_id=?`,
 		id, u.userID,
-	).Scan(&g.ID, &g.Title, &g.Kind, &g.Points, &created)
+	))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, fmt.Errorf("get goal: %w", err)
 	}
-	g.CreatedAt = time.Unix(created, 0)
 	if err := u.fillState(g); err != nil {
 		return nil, err
 	}
+	return g, nil
+}
+
+// scanGoal reads one goal row and decrypts its title.
+func (u *UserStore) scanGoal(sc interface{ Scan(...any) error }) (*Goal, error) {
+	g := &Goal{}
+	var created int64
+	var title string
+	if err := sc.Scan(&g.ID, &title, &g.Kind, &g.Points, &created); err != nil {
+		return nil, err
+	}
+	var err error
+	if g.Title, err = u.open("goals", "title", g.ID, title); err != nil {
+		return nil, err
+	}
+	g.CreatedAt = time.Unix(created, 0)
 	return g, nil
 }
 
@@ -148,6 +199,9 @@ func (u *UserStore) fillState(g *Goal) error {
 
 // Goals lists all goals for the user, open ones first, then newest first.
 func (u *UserStore) Goals() ([]*Goal, error) {
+	if _, err := u.key(); err != nil {
+		return nil, err
+	}
 	rows, err := u.s.db.Query(
 		`SELECT id, title, kind, points, created_at FROM goals WHERE user_id=? ORDER BY id DESC`,
 		u.userID,
@@ -157,13 +211,11 @@ func (u *UserStore) Goals() ([]*Goal, error) {
 	}
 	var goals []*Goal
 	for rows.Next() {
-		g := &Goal{}
-		var created int64
-		if err := rows.Scan(&g.ID, &g.Title, &g.Kind, &g.Points, &created); err != nil {
+		g, err := u.scanGoal(rows)
+		if err != nil {
 			rows.Close()
 			return nil, err
 		}
-		g.CreatedAt = time.Unix(created, 0)
 		goals = append(goals, g)
 	}
 	rows.Close()
@@ -189,6 +241,9 @@ type execer interface {
 // current period it's a no-op. The check and the insert are one statement, so
 // concurrent requests can never pay a once/daily/weekly goal twice.
 func (u *UserStore) Complete(id int64) (*Goal, error) {
+	if _, err := u.key(); err != nil {
+		return nil, err
+	}
 	if err := u.complete(u.s.db, id); err != nil {
 		return nil, err
 	}
@@ -224,6 +279,9 @@ func (u *UserStore) complete(db execer, id int64) error {
 // repeat goals, all of them otherwise (so a goal switched from repeat to daily
 // with several completions today unchecks in one click).
 func (u *UserStore) Undo(id int64) (*Goal, error) {
+	if _, err := u.key(); err != nil {
+		return nil, err
+	}
 	if err := u.undo(u.s.db, id); err != nil {
 		return nil, err
 	}
@@ -256,6 +314,9 @@ func (u *UserStore) undo(db execer, id int64) error {
 // Toggle completes an open goal or undoes a done one (non-repeat goals). The
 // state read and the write share one transaction so concurrent toggles cannot race.
 func (u *UserStore) Toggle(id int64) (*Goal, error) {
+	if _, err := u.key(); err != nil {
+		return nil, err
+	}
 	tx, err := u.s.db.Begin()
 	if err != nil {
 		return nil, fmt.Errorf("toggle: %w", err)

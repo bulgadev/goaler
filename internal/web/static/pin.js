@@ -35,6 +35,11 @@
     method: 'POST',
     headers: { 'HX-Request': 'true' },
     body: new URLSearchParams(data),
+  }).then((r) => {
+    // Too many wrong passcodes signs the account out everywhere.
+    const to = r.headers.get('HX-Redirect');
+    if (to) { location.href = to; return new Promise(() => {}); }
+    return r;
   });
 
   function render() {

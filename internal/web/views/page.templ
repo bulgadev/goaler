@@ -15,6 +15,17 @@ templ head(title string) {
 	</head>
 }
 
+// recoveryBanner warns while the user's recovery key has not been confirmed
+// saved (tab closed on the one-time page, or an app that didn't show it).
+templ recoveryBanner() {
+	if recoveryPending(ctx) {
+		<p class="key-banner" role="status">
+			<span>Your recovery key isn't confirmed saved.</span>
+			<a href="/settings#recovery-key">Get a new one</a>
+		</p>
+	}
+}
+
 templ topBar(active string, p store.Points) {
 	<header class="bar bar-tabs">
 		<a class="brand" href="/">Goaler</a>
@@ -46,6 +57,7 @@ templ Page(p store.Points, goals []*store.Goal, notes []*store.Note) {
 		@head("Goaler")
 		<body>
 			@topBar("todo", p)
+			@recoveryBanner()
 			<main>
 				@GoalList(goals)
 				@NotesGrid(notes)

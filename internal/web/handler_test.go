@@ -12,7 +12,11 @@ import (
 
 	"goaler/internal/auth"
 	"goaler/internal/store"
+	"goaler/internal/vault"
 )
+
+// fastKDF keeps tests quick; production uses vault.DefaultParams.
+var fastKDF = vault.Params{Memory: 64, Time: 1, Threads: 1}
 
 func newTestServer(t *testing.T, opts ...Option) (*store.Store, http.Handler) {
 	t.Helper()
@@ -21,7 +25,19 @@ func newTestServer(t *testing.T, opts ...Option) (*store.Store, http.Handler) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	return s, NewHandler(s, opts...)
+	return s, NewHandler(s, append([]Option{WithKDFParams(fastKDF)}, opts...)...)
+}
+
+// userStoreFor opens the data of the session behind a browser cookie, the
+// way the gate does for a request.
+func userStoreFor(t *testing.T, s *store.Store, c *http.Cookie) (*store.User, *store.UserStore) {
+	t.Helper()
+	u, dek, err := auth.New(s).SessionUser(c.Value)
+	if err != nil {
+		t.Fatalf("session for cookie: %v", err)
+	}
+	t.Cleanup(func() { vault.Zero(dek) })
+	return u, s.ForUser(u.ID, u.Timezone, dek)
 }
 
 func signUpAndCookie(t *testing.T, h http.Handler, username, password string) *http.Cookie {
@@ -31,7 +47,8 @@ func signUpAndCookie(t *testing.T, h http.Handler, username, password string) *h
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusSeeOther {
+	// Sign-up shows the one-time recovery key instead of redirecting.
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `id="recovery-key"`) {
 		t.Fatalf("signup %s status=%d body=%s", username, rec.Code, rec.Body.String())
 	}
 	for _, c := range rec.Result().Cookies() {
@@ -156,8 +173,8 @@ func TestDocsAndMultiUserFlow(t *testing.T) {
 	}
 
 	// Verify script tag was sanitized.
-	u, _ := s.UserByUsername("alice")
-	d, err := s.ForUser(u.ID, u.Timezone).Doc(1)
+	_, us := userStoreFor(t, s, aliceCookie)
+	d, err := us.Doc(1)
 	if err != nil || strings.Contains(d.Content, "<script>") {
 		t.Fatalf("unexpected doc content: %+v %v", d, err)
 	}
@@ -168,11 +185,11 @@ func TestPasscodeGatePerUser(t *testing.T) {
 	aliceCookie := signUpAndCookie(t, h, "alice", "alice-password-1")
 	bobCookie := signUpAndCookie(t, h, "bob", "bob-password-123")
 
-	alice, _ := s.UserByUsername("alice")
+	alice, aliceStore := userStoreFor(t, s, aliceCookie)
 	if err := auth.New(s).SetPIN(alice.ID, "1234"); err != nil {
 		t.Fatal(err)
 	}
-	d, err := s.ForUser(alice.ID, alice.Timezone).CreateDoc("Private", "<p>hidden</p>")
+	d, err := aliceStore.CreateDoc("Private", "<p>hidden</p>")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,9 +268,13 @@ func TestFoldersAndProfileSettings(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "Account settings saved") {
 		t.Fatalf("POST /settings/profile status=%d", rec.Code)
 	}
-	u, _ := s.UserByUsername("alice")
-	if u.Email != "alice@example.com" || u.Timezone != "America/Sao_Paulo" {
-		t.Fatalf("profile not saved: %+v", u)
+	_, us := userStoreFor(t, s, cookie)
+	u, err := us.Profile()
+	if err != nil || u.Email != "alice@example.com" || u.Timezone != "America/Sao_Paulo" {
+		t.Fatalf("profile not saved: %+v %v", u, err)
+	}
+	if plain, _ := s.UserByUsername("alice"); plain.Email != "" {
+		t.Fatal("email must only be readable with the key")
 	}
 }
 
@@ -332,7 +353,7 @@ func TestSignupRateLimitPerIP(t *testing.T) {
 	req.RemoteAddr = "198.51.100.7:4000"
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
-	if rec.Code != http.StatusSeeOther {
+	if rec.Code != http.StatusOK || cookieNamed(rec, sessionCookie) == nil {
 		t.Fatalf("signup from other IP status=%d", rec.Code)
 	}
 }
@@ -392,23 +413,29 @@ func TestDocRenderIsSanitized(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { s.Close() })
-	h := NewHandler(s)
+	h := NewHandler(s, WithKDFParams(fastKDF))
 	cookie := signUpAndCookie(t, h, "alice", "alice-password-1")
-	u, _ := s.UserByUsername("alice")
-	d, _ := s.ForUser(u.ID, u.Timezone).CreateDoc("x", "<p>ok</p>")
+	u, us := userStoreFor(t, s, cookie)
+	d, _ := us.CreateDoc("x", "<p>ok</p>")
 
-	// Simulate content stored by an older build that did not sanitize on write.
+	// Simulate content stored by an older build that did not sanitize on
+	// write (encrypted, as an upgraded account would hold it).
 	raw, err := sql.Open("sqlite", "file:"+dbPath+"?_pragma=busy_timeout(5000)")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer raw.Close()
-	if _, err := raw.Exec(`UPDATE docs SET content=? WHERE id=?`,
-		`<p>ok</p><img src=x onerror="alert(1)"><script>alert(2)</script>`, d.ID); err != nil {
+	_, dek, _ := auth.New(s).SessionUser(cookie.Value)
+	sealed, err := vault.SealString(dek, `<p>ok</p><img src=x onerror="alert(1)"><script>alert(2)</script>`,
+		vault.FieldAAD(u.ID, "docs", "content", d.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`UPDATE docs SET content=? WHERE id=?`, sealed, d.ID); err != nil {
 		t.Fatal(err)
 	}
 
-	if stored, _ := s.ForUser(u.ID, u.Timezone).Doc(d.ID); stored == nil || !strings.Contains(stored.Content, "onerror") {
+	if stored, _ := us.Doc(d.ID); stored == nil || !strings.Contains(stored.Content, "onerror") {
 		t.Fatal("test setup: raw unsanitized content was not stored")
 	}
 
@@ -426,8 +453,8 @@ func TestBadDocURLRedirects(t *testing.T) {
 	s, h := newTestServer(t)
 	alice := signUpAndCookie(t, h, "alice", "alice-password-1")
 	bob := signUpAndCookie(t, h, "bob", "bob-password-123")
-	u, _ := s.UserByUsername("bob")
-	bobDoc, _ := s.ForUser(u.ID, u.Timezone).CreateDoc("Bob only", "<p>b</p>")
+	_, bobStore := userStoreFor(t, s, bob)
+	bobDoc, _ := bobStore.CreateDoc("Bob only", "<p>b</p>")
 	_ = bob
 
 	for _, path := range []string{"/docs/abc", "/docs/99999", fmt.Sprintf("/docs/%d", bobDoc.ID)} {

@@ -21,14 +21,16 @@ func TestDesktopProxySessionPersistenceAndPINReset(t *testing.T) {
 	defer s.Close()
 
 	svc := auth.New(s)
-	u, err := svc.Register("alice", "alice-password-1", "", "UTC")
+	un, err := svc.Register("alice", "alice-password-1", "", "UTC")
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer un.Close()
+	u := un.User
 	if err := svc.SetPIN(u.ID, "4321"); err != nil {
 		t.Fatal(err)
 	}
-	d, err := s.ForUser(u.ID, u.Timezone).CreateDoc("Cloud Note", "<p>synced</p>")
+	d, err := s.ForUser(u.ID, u.Timezone, un.DEK).CreateDoc("Cloud Note", "<p>synced</p>")
 	if err != nil {
 		t.Fatal(err)
 	}

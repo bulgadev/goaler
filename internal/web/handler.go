@@ -17,6 +17,7 @@ import (
 
 	"goaler/internal/auth"
 	"goaler/internal/store"
+	"goaler/internal/vault"
 	"goaler/internal/web/views"
 )
 
@@ -31,7 +32,10 @@ const (
 
 type ctxKey int
 
-const userCtxKey ctxKey = 1
+const (
+	userCtxKey ctxKey = iota + 1
+	dekCtxKey
+)
 
 type handler struct {
 	s           *store.Store
@@ -58,6 +62,16 @@ func WithPublicURL(u string) Option {
 // WithGitHubURL sets the repository link shown on the homepage.
 func WithGitHubURL(u string) Option {
 	return func(h *handler) { h.githubURL = strings.TrimSpace(u) }
+}
+
+// WithKDFParams overrides the Argon2id cost for new password hashes. Keep
+// the default (vault.DefaultParams) in production; tests use tiny values.
+func WithKDFParams(p vault.Params) Option {
+	return func(h *handler) {
+		if err := h.auth.SetKDFParams(p); err != nil {
+			panic(err)
+		}
+	}
 }
 
 // WithTrustProxy enables reading X-Forwarded-For / CF-Connecting-IP / X-Forwarded-Proto.
@@ -142,13 +156,22 @@ func currentUser(r *http.Request) *store.User {
 	return u
 }
 
-func withUser(r *http.Request, u *store.User) *http.Request {
-	return r.WithContext(context.WithValue(r.Context(), userCtxKey, u))
+// withUser attaches the signed-in user and their DEK to the request. The
+// middleware that calls it owns the DEK and zeroes it when the request ends.
+func withUser(r *http.Request, u *store.User, dek []byte) *http.Request {
+	ctx := context.WithValue(r.Context(), userCtxKey, u)
+	return r.WithContext(context.WithValue(ctx, dekCtxKey, dek))
 }
 
+func currentDEK(r *http.Request) []byte {
+	dek, _ := r.Context().Value(dekCtxKey).([]byte)
+	return dek
+}
+
+// userStore is the signed-in user's data, decrypted with the request's DEK.
 func (h *handler) userStore(r *http.Request) *store.UserStore {
 	u := currentUser(r)
-	return h.s.ForUser(u.ID, u.Timezone)
+	return h.s.ForUser(u.ID, u.Timezone, currentDEK(r))
 }
 
 func isDesktopRequest(r *http.Request) bool {

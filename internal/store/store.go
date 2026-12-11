@@ -1,11 +1,18 @@
 // Package store persists users, sessions, goals, completions, notes, folders,
 // docs, and per-user settings in SQLite.
+//
+// Personal content (goal titles, sticky notes, folder names, docs, email) is
+// encrypted at rest with the owning user's data key (DEK); see crypt.go and
+// SECURITY.md. Content is only reachable through a UserStore built with that
+// key (ForUser). Plaintext metadata that the server needs without the key,
+// such as passcode hashes, goes through Settings instead.
 package store
 
 import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
@@ -23,16 +30,22 @@ var ErrInvalidParent = errors.New("invalid parent folder")
 // ErrUsernameTaken is returned when creating a user with an existing username.
 var ErrUsernameTaken = errors.New("username already taken")
 
+// ErrConflict means the record changed since the caller last read it.
+var ErrConflict = errors.New("changed elsewhere")
+
 type Store struct {
 	db  *sql.DB
 	now func() time.Time
 }
 
 // UserStore scopes all data operations to a single user and their timezone.
+// It borrows the user's DEK: the caller owns the slice and zeroes it when the
+// request ends, after which every encrypted operation fails with ErrLocked.
 type UserStore struct {
 	s      *Store
 	userID int64
 	loc    *time.Location
+	dek    []byte
 }
 
 const schema = `
@@ -42,13 +55,17 @@ CREATE TABLE IF NOT EXISTS users (
 	email         TEXT    NOT NULL DEFAULT '',
 	password_hash TEXT    NOT NULL,
 	timezone      TEXT    NOT NULL DEFAULT 'UTC',
-	created_at    INTEGER NOT NULL
+	created_at    INTEGER NOT NULL,
+	wrapped_dek_pw       TEXT NOT NULL DEFAULT '',
+	wrapped_dek_recovery TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS sessions (
 	token_hash TEXT    PRIMARY KEY,
 	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	kind       TEXT    NOT NULL DEFAULT 'web',
 	expires_at INTEGER NOT NULL,
-	created_at INTEGER NOT NULL
+	created_at INTEGER NOT NULL,
+	wrapped_dek TEXT   NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
@@ -92,6 +109,7 @@ CREATE TABLE IF NOT EXISTS docs (
 	folder_id  INTEGER REFERENCES folders(id) ON DELETE SET NULL,
 	title      TEXT    NOT NULL DEFAULT '',
 	content    TEXT    NOT NULL DEFAULT '',
+	version    INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
 );
@@ -110,7 +128,16 @@ func Open(path string) (*Store, error) {
 			return nil, fmt.Errorf("create db dir: %w", err)
 		}
 	}
-	dsn := "file:" + path + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)"
+	// secure_delete zeroes the space of deleted and overwritten records, so a
+	// row rewritten as ciphertext (legacy upgrade) leaves no plaintext behind
+	// in free pages of the file. It only covers space freed while it is on;
+	// older free pages are scrubbed by VACUUM (see ScrubFreePages).
+	//
+	// temp_store=MEMORY keeps SQLite's transient files (the copy VACUUM
+	// builds, large sorts) in RAM, so VACUUM also works in a container with a
+	// read-only root filesystem and never spills database pages to /tmp.
+	dsn := "file:" + path + "?_pragma=foreign_keys(1)&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)" +
+		"&_pragma=secure_delete(1)&_pragma=temp_store(MEMORY)"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open db: %w", err)
@@ -124,7 +151,36 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	return &Store{db: db, now: time.Now}, nil
+	s := &Store{db: db, now: time.Now}
+	if err := s.scrubOnce(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("scrub free pages: %w", err)
+	}
+	return s, nil
+}
+
+// scrubbedVersion is the PRAGMA user_version recorded once the database file
+// has been VACUUMed under secure_delete. Databases from before encryption at
+// rest (or opened by an earlier build of it) may hold deleted or overwritten
+// plaintext in free pages, which secure_delete never revisits.
+const scrubbedVersion = 1
+
+// scrubOnce runs ScrubFreePages the first time a database is opened by this
+// build and records that in user_version. A fresh database is cheap to
+// VACUUM, so new installs take the same path.
+func (s *Store) scrubOnce() error {
+	var v int
+	if err := s.db.QueryRow(`PRAGMA user_version`).Scan(&v); err != nil {
+		return err
+	}
+	if v >= scrubbedVersion {
+		return nil
+	}
+	if err := s.ScrubFreePages(); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(fmt.Sprintf(`PRAGMA user_version=%d`, scrubbedVersion))
+	return err
 }
 
 func migrate(db *sql.DB) error {
@@ -137,6 +193,55 @@ func migrate(db *sql.DB) error {
 		if _, err := db.Exec(`ALTER TABLE docs ADD COLUMN folder_id INTEGER REFERENCES folders(id) ON DELETE SET NULL`); err != nil {
 			return err
 		}
+	}
+
+	// Columns added after release: sessions.kind (web/app), docs.version
+	// (optimistic concurrency for app edits).
+	for _, c := range []struct{ table, col, def string }{
+		{"sessions", "kind", `TEXT NOT NULL DEFAULT 'web'`},
+		{"docs", "version", `INTEGER NOT NULL DEFAULT 0`},
+	} {
+		has, err := tableHasColumn(db, c.table, c.col)
+		if err != nil {
+			return err
+		}
+		if !has {
+			if _, err := db.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.col + ` ` + c.def); err != nil {
+				return fmt.Errorf("add %s.%s: %w", c.table, c.col, err)
+			}
+		}
+	}
+
+	// Encryption at rest: users carry their DEK wrapped by the password KEK
+	// and by the recovery KEK; each session carries it wrapped by its own
+	// session KEK. Sessions from before this upgrade have no wrapped DEK and
+	// can never unlock data, so they are dropped (users sign in once more,
+	// which also upgrades their account, see auth.Login).
+	hasSessionDEK, err := tableHasColumn(db, "sessions", "wrapped_dek")
+	if err != nil {
+		return err
+	}
+	for _, c := range []struct{ table, col string }{
+		{"users", "wrapped_dek_pw"},
+		{"users", "wrapped_dek_recovery"},
+		{"sessions", "wrapped_dek"},
+	} {
+		has, err := tableHasColumn(db, c.table, c.col)
+		if err != nil {
+			return err
+		}
+		if !has {
+			if _, err := db.Exec(`ALTER TABLE ` + c.table + ` ADD COLUMN ` + c.col + ` TEXT NOT NULL DEFAULT ''`); err != nil {
+				return fmt.Errorf("add %s.%s: %w", c.table, c.col, err)
+			}
+		}
+	}
+	if !hasSessionDEK {
+		if _, err := db.Exec(`DELETE FROM sessions WHERE wrapped_dek = ''`); err != nil {
+			return fmt.Errorf("drop legacy sessions: %w", err)
+		}
+		// Plaintext deleted or edited before this upgrade may still sit in
+		// free pages; Open scrubs them right after migrating (scrubOnce).
 	}
 
 	for _, tbl := range []string{"goals", "notes", "folders", "docs"} {
@@ -222,13 +327,51 @@ func tableHasColumn(db *sql.DB, table, col string) (bool, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
+// ScrubFreePages rewrites the database file without its free pages (VACUUM)
+// and then copies the result out of the write-ahead log and truncates it
+// (wal_checkpoint(TRUNCATE)). Afterwards no deleted or overwritten record,
+// including plaintext from before an account was encrypted, survives in
+// goaler.db or goaler.db-wal. VACUUM builds its copy in memory
+// (temp_store=MEMORY), so it needs about the database's size in free RAM but
+// no writable temp directory.
+//
+// It must not run inside a transaction. The pool has one connection, so other
+// requests wait while it runs (milliseconds for a typical Goaler database).
+func (s *Store) ScrubFreePages() error {
+	if _, err := s.db.Exec(`VACUUM`); err != nil {
+		return fmt.Errorf("vacuum: %w", err)
+	}
+	var busy, logPages, done int
+	if err := s.db.QueryRow(`PRAGMA wal_checkpoint(TRUNCATE)`).Scan(&busy, &logPages, &done); err != nil {
+		return fmt.Errorf("checkpoint: %w", err)
+	}
+	if busy != 0 {
+		// Another connection (another process) held the log open; the
+		// next checkpoint finishes the job.
+		return errors.New("checkpoint: database busy, write-ahead log not truncated")
+	}
+	return nil
+}
+
+// scrubAfterUpgrade is ScrubFreePages for paths that just rewrote plaintext
+// rows as ciphertext. The rewrite has committed either way, so a failure is
+// logged rather than returned; the operator can rerun it with -vacuum.
+func (s *Store) scrubAfterUpgrade() {
+	if err := s.ScrubFreePages(); err != nil {
+		log.Printf("store: scrub free pages after encrypting legacy rows: %v (run goaler -vacuum)", err)
+	}
+}
+
 // SetClock overrides the time source (for tests).
 func (s *Store) SetClock(now func() time.Time) { s.now = now }
 
-// ForUser returns a view of the store scoped to userID and timezone.
-func (s *Store) ForUser(userID int64, timezone string) *UserStore {
+// ForUser returns a view of the store scoped to userID and timezone that
+// encrypts and decrypts with dek (borrowed, not copied). With a nil or zeroed
+// dek the view is locked: content methods return ErrLocked, while metadata
+// such as Points and Settings still works.
+func (s *Store) ForUser(userID int64, timezone string, dek []byte) *UserStore {
 	loc := loadLocation(timezone)
-	return &UserStore{s: s, userID: userID, loc: loc}
+	return &UserStore{s: s, userID: userID, loc: loc, dek: dek}
 }
 
 // UserID returns the owner ID of this scoped store.

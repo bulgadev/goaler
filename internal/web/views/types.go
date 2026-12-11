@@ -1,10 +1,26 @@
 package views
 
 import (
+	"context"
 	"encoding/json"
 
 	"goaler/internal/store"
 )
+
+type ctxKey int
+
+const recoveryPendingKey ctxKey = iota + 1
+
+// WithRecoveryPending marks the request's user as having a recovery key that
+// was never confirmed saved; signed-in pages then show recoveryBanner.
+func WithRecoveryPending(ctx context.Context, pending bool) context.Context {
+	return context.WithValue(ctx, recoveryPendingKey, pending)
+}
+
+func recoveryPending(ctx context.Context) bool {
+	v, _ := ctx.Value(recoveryPendingKey).(bool)
+	return v
+}
 
 type HomeData struct {
 	PublicURL   string
@@ -14,13 +30,38 @@ type HomeData struct {
 }
 
 type AuthPageData struct {
-	Mode        string // "login" or "signup"
+	Mode        string // "login", "signup" or "recover"
 	AllowSignup bool
 	Username    string
 	Email       string
 	Error       string
 	Desktop     bool
 	ServerURL   string
+}
+
+// RecoveryKeyData is a recovery key shown exactly once.
+type RecoveryKeyData struct {
+	Key    string
+	KeyID  string // acknowledges this key (POST /recovery-key/ack)
+	Reason string // signup | upgrade | rotated
+	Next   string // where Continue goes, a local path
+}
+
+func (d RecoveryKeyData) title() string {
+	if d.Reason == "rotated" {
+		return "Your new recovery key"
+	}
+	return "Save your recovery key"
+}
+
+func (d RecoveryKeyData) message() string {
+	switch d.Reason {
+	case "upgrade":
+		return "Your notes are now encrypted. If you forget your password, this key is the only way back in."
+	case "rotated":
+		return "Your previous recovery key no longer works. If you forget your password, this key is the only way back in."
+	}
+	return "If you forget your password, this key is the only way back into your notes."
 }
 
 type SettingsData struct {

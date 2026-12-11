@@ -1,27 +1,30 @@
 // Package auth implements multi-user authentication (username + password with
-// persistent SQLite sessions) and an optional per-user 4-digit passcode lock
-// whose unlock state stays strictly in memory.
+// persistent SQLite sessions), the key hierarchy behind encryption at rest
+// (see keys.go and SECURITY.md), and an optional per-user 4-digit passcode
+// lock whose unlock state stays strictly in memory (see pin.go).
 package auth
 
 import (
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
-	"encoding/hex"
 	"errors"
-	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
 
-	"golang.org/x/crypto/bcrypt"
-
 	"goaler/internal/store"
+	"goaler/internal/vault"
 )
 
 const (
 	pinKey          = "pin_hash"
+	pinFailsKey     = "pin_fails" // consecutive wrong passcodes, survives restarts
+	pinSignOutAfter = 10
 	SessionLifetime = 30 * 24 * time.Hour
+	// AppSessionLifetime is longer: the app keeps its token in the device
+	// keystore and locks itself; re-entering a password monthly is friction.
+	AppSessionLifetime = 365 * 24 * time.Hour
 )
 
 var (
@@ -29,11 +32,18 @@ var (
 	ErrInvalidPassword    = errors.New("password must be 8 to 72 characters")
 	ErrInvalidEmail       = errors.New("invalid email address")
 	ErrInvalidCredentials = errors.New("invalid username or password")
+	// ErrPINSignedOut means too many wrong passcodes in a row: every session
+	// of the user was revoked and they must sign in with the password again.
+	ErrPINSignedOut = errors.New("too many wrong passcodes; signed out")
+	// ErrInvalidRecovery means the username / recovery key pair did not
+	// unlock an account (deliberately not saying which part was wrong).
+	ErrInvalidRecovery = errors.New("invalid username or recovery key")
+	// ErrRecoveryKeyTypo means the input is not a well-formed recovery key
+	// (wrong length, characters or checksum); nothing was looked up.
+	ErrRecoveryKeyTypo = errors.New("recovery key is mistyped")
+	// ErrBusy means a concurrent change to the same account won; retry.
+	ErrBusy = errors.New("account changed concurrently; try again")
 )
-
-// dummyHash is compared when a username does not exist so response timing stays
-// closer to a real password check.
-var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("goaler-dummy-password"), bcrypt.DefaultCost)
 
 // attemptState tracks failed attempts for one rate-limit key.
 type attemptState struct {
@@ -42,7 +52,7 @@ type attemptState struct {
 	lastAttempt time.Time
 }
 
-// Login throttling uses two independent limits:
+// Credential throttling (login and recovery) uses two independent limits:
 //   - per ip:username, with the iOS-style backoff (5 misses -> 1 min ... 8+ -> 1 h);
 //   - per username across all IPs, deliberately gentler (see userBackoff) so a
 //     distributed attacker is slowed down without being able to lock the real
@@ -52,19 +62,35 @@ const (
 	signupLimit     = 5                // sign-ups per IP per signupWindow
 	signupWindow    = time.Hour
 	pruneIdle       = time.Hour        // drop expired limit entries idle at least this long
+	pruneIdleLocked = 24 * time.Hour   // ...or this long once they have reached a lockout
 	pruneEvery      = 10 * time.Minute // opportunistic prune interval
 	maxLimitEntries = 10000            // prune immediately when a map grows past this
 )
 
+// throttle is one dual (ip:username + username) limit.
+type throttle struct {
+	byIP   map[string]*attemptState // "ip:username"
+	byUser map[string]*attemptState // "username" (all IPs)
+}
+
+func newThrottle() throttle {
+	return throttle{byIP: map[string]*attemptState{}, byUser: map[string]*attemptState{}}
+}
+
 type Service struct {
-	s   *store.Store
-	now func() time.Time
+	s      *store.Store
+	now    func() time.Time
+	params vault.Params
+	// kdfSlots bounds concurrent Argon2id runs: each costs params.Memory
+	// (64 MiB by default), so unbounded parallel logins would be a cheap
+	// memory-exhaustion attack.
+	kdfSlots chan struct{}
 
 	mu           sync.Mutex
-	loginLimits  map[string]*attemptState // "ip:username"
-	userLimits   map[string]*attemptState // "username" (all IPs)
+	login        throttle
+	recovery     throttle
 	pinLimits    map[int64]*attemptState
-	pwLimits     map[int64]*attemptState  // password change, per user
+	pwLimits     map[int64]*attemptState  // password change / recovery-key regeneration, per user
 	signupLimits map[string]*attemptState // per IP; fails = sign-ups in window, until = window end
 	lastPrune    time.Time
 	pinSessions  map[string]int64 // token -> userID (in-memory only)
@@ -74,8 +100,10 @@ func New(s *store.Store) *Service {
 	return &Service{
 		s:            s,
 		now:          time.Now,
-		loginLimits:  map[string]*attemptState{},
-		userLimits:   map[string]*attemptState{},
+		params:       vault.DefaultParams,
+		kdfSlots:     make(chan struct{}, min(max(runtime.GOMAXPROCS(0), 2), 4)),
+		login:        newThrottle(),
+		recovery:     newThrottle(),
 		pinLimits:    map[int64]*attemptState{},
 		pwLimits:     map[int64]*attemptState{},
 		signupLimits: map[string]*attemptState{},
@@ -84,6 +112,18 @@ func New(s *store.Store) *Service {
 }
 
 func (a *Service) SetClock(now func() time.Time) { a.now = now }
+
+// SetKDFParams overrides the Argon2id parameters used for new password
+// hashes. Production keeps vault.DefaultParams; tests pass tiny parameters
+// to stay fast. Existing hashes always verify with the parameters recorded
+// in them, and are upgraded to these on the next successful login.
+func (a *Service) SetKDFParams(p vault.Params) error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	a.params = p
+	return nil
+}
 
 // ---- validation ----
 
@@ -137,31 +177,10 @@ func ValidPIN(p string) bool {
 	return true
 }
 
-// ---- accounts & persistent login sessions ----
-
-func (a *Service) Register(username, password, email, timezone string) (*store.User, error) {
-	username = strings.TrimSpace(username)
-	email = strings.TrimSpace(email)
-	if !ValidUsername(username) {
-		return nil, ErrInvalidUsername
-	}
-	if !ValidPassword(password) {
-		return nil, ErrInvalidPassword
-	}
-	if !ValidEmail(email) {
-		return nil, ErrInvalidEmail
-	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
-	if err != nil {
-		return nil, fmt.Errorf("hash password: %w", err)
-	}
-	return a.s.CreateUser(username, string(hash), email, timezone)
-}
-
 // ---- attempt limiting ----
 
 // reservation is one pre-counted attempt. Attempts are counted under a.mu
-// before the slow DB lookup + bcrypt run, so concurrent requests cannot all
+// before the slow DB lookup + KDF run, so concurrent requests cannot all
 // slip past the threshold while the first ones are still being verified.
 type reservation struct {
 	st        *attemptState
@@ -223,13 +242,60 @@ func (a *Service) undo(rs ...reservation) {
 	a.mu.Unlock()
 }
 
+// dualReservation is one attempt counted against both halves of a throttle.
+type dualReservation struct {
+	t          throttle
+	ipKey      string
+	ip, user   reservation
+	refusedFor time.Duration // > 0: locked out, nothing was counted
+}
+
+// failWait is the lockout this attempt triggers if it turns out to fail.
+func (r dualReservation) failWait() time.Duration { return max(r.ip.wait, r.user.wait) }
+
+// reserveDual counts one credential attempt for rateKey (the client IP) and
+// username, or reports an active lockout in refusedFor.
+func (a *Service) reserveDual(t throttle, rateKey, username string) dualReservation {
+	userKey := strings.ToLower(username)
+	key := strings.ToLower(rateKey) + ":" + userKey
+	now := a.now()
+
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.maybePruneLocked(now)
+	ipSt := limitEntry(t.byIP, key)
+	userSt := limitEntry(t.byUser, userKey)
+	if lockRemaining(userSt, now) == 0 && now.Sub(userSt.lastAttempt) > userLimitWindow {
+		userSt.fails = 0
+	}
+	if wait := max(lockRemaining(ipSt, now), lockRemaining(userSt, now)); wait > 0 {
+		return dualReservation{refusedFor: wait}
+	}
+	return dualReservation{
+		t: t, ipKey: key,
+		ip:   reserveLocked(ipSt, now, backoff),
+		user: reserveLocked(userSt, now, userBackoff),
+	}
+}
+
+// succeed clears this client's ip:username failures. Earlier misses against
+// the username (possibly from other IPs) only decay with time.
+func (a *Service) succeed(r dualReservation) {
+	a.mu.Lock()
+	delete(r.t.byIP, r.ipKey)
+	r.user.undoLocked()
+	a.mu.Unlock()
+}
+
 // maybePruneLocked prunes stale limit entries every pruneEvery, or right away
 // when any map has grown past maxLimitEntries. Caller holds a.mu.
 func (a *Service) maybePruneLocked(now time.Time) {
-	if now.Sub(a.lastPrune) >= pruneEvery ||
-		len(a.loginLimits) > maxLimitEntries || len(a.userLimits) > maxLimitEntries ||
-		len(a.pinLimits) > maxLimitEntries || len(a.pwLimits) > maxLimitEntries ||
-		len(a.signupLimits) > maxLimitEntries {
+	big := false
+	for _, n := range []int{len(a.login.byIP), len(a.login.byUser), len(a.recovery.byIP), len(a.recovery.byUser),
+		len(a.pinLimits), len(a.pwLimits), len(a.signupLimits)} {
+		big = big || n > maxLimitEntries
+	}
+	if big || now.Sub(a.lastPrune) >= pruneEvery {
 		a.pruneLimitsLocked()
 	}
 }
@@ -240,8 +306,10 @@ func (a *Service) maybePruneLocked(now time.Time) {
 func (a *Service) pruneLimitsLocked() {
 	now := a.now()
 	a.lastPrune = now
-	pruneLimitMap(a.loginLimits, now)
-	pruneLimitMap(a.userLimits, now)
+	pruneLimitMap(a.login.byIP, now)
+	pruneLimitMap(a.login.byUser, now)
+	pruneLimitMap(a.recovery.byIP, now)
+	pruneLimitMap(a.recovery.byUser, now)
 	pruneLimitMap(a.pinLimits, now)
 	pruneLimitMap(a.pwLimits, now)
 	pruneLimitMap(a.signupLimits, now)
@@ -249,14 +317,21 @@ func (a *Service) pruneLimitsLocked() {
 
 func pruneLimitMap[K comparable](m map[K]*attemptState, now time.Time) {
 	for k, st := range m {
-		if now.After(st.until) && now.Sub(st.lastAttempt) > pruneIdle {
+		idle := pruneIdle
+		if st.fails >= 5 {
+			// Keep the escalated backoff; otherwise an attacker regains
+			// five quick tries every idle hour.
+			idle = pruneIdleLocked
+		}
+		if now.After(st.until) && now.Sub(st.lastAttempt) > idle {
 			delete(m, k)
 		}
 	}
 }
 
 // backoff mirrors iOS: 5 misses -> 1 min, 6 -> 5 min, 7 -> 15 min, 8+ -> 1 h.
-// Used per ip:username for login, per user for the PIN and password change.
+// Used per ip:username for login and recovery, per user for the PIN and
+// password change.
 func backoff(fails int) time.Duration {
 	switch {
 	case fails < 5:
@@ -271,7 +346,7 @@ func backoff(fails int) time.Duration {
 	return time.Hour
 }
 
-// userBackoff is the gentler per-username login throttle across all IPs:
+// userBackoff is the gentler per-username throttle across all IPs:
 // 20 misses -> 1 min per further miss, 30+ -> 5 min. Counts decay after
 // userLimitWindow without attempts.
 func userBackoff(fails int) time.Duration {
@@ -282,6 +357,33 @@ func userBackoff(fails int) time.Duration {
 		return time.Minute
 	}
 	return 5 * time.Minute
+}
+
+// reservePerUser counts one attempt against a per-user backoff map, or
+// returns the active lockout.
+func (a *Service) reservePerUser(m map[int64]*attemptState, userID int64) (reservation, time.Duration) {
+	now := a.now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.maybePruneLocked(now)
+	st := limitEntry(m, userID)
+	if w := lockRemaining(st, now); w > 0 {
+		return reservation{}, w
+	}
+	return reserveLocked(st, now, backoff), 0
+}
+
+// lockedFor reports an active per-user lockout without counting an attempt.
+func (a *Service) lockedFor(m map[int64]*attemptState, userID int64) time.Duration {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return lockRemaining(m[userID], a.now())
+}
+
+func (a *Service) clearPerUser(m map[int64]*attemptState, userID int64) {
+	a.mu.Lock()
+	delete(m, userID)
+	a.mu.Unlock()
 }
 
 // ReserveSignup counts one sign-up attempt for ip (signupLimit per signupWindow).
@@ -311,220 +413,9 @@ func (a *Service) ReserveSignup(ip string) (release func(), wait time.Duration) 
 	}, 0
 }
 
-// ---- login & password ----
-
-// Login verifies credentials. rateKey identifies the client (its IP). wait > 0
-// means the attempt was refused or has just triggered a lockout.
-func (a *Service) Login(username, password, rateKey string) (*store.User, time.Duration, error) {
-	username = strings.TrimSpace(username)
-	userKey := strings.ToLower(username)
-	key := strings.ToLower(rateKey) + ":" + userKey
-	now := a.now()
-
-	a.mu.Lock()
-	a.maybePruneLocked(now)
-	ipSt := limitEntry(a.loginLimits, key)
-	userSt := limitEntry(a.userLimits, userKey)
-	if lockRemaining(userSt, now) == 0 && now.Sub(userSt.lastAttempt) > userLimitWindow {
-		userSt.fails = 0
-	}
-	if wait := max(lockRemaining(ipSt, now), lockRemaining(userSt, now)); wait > 0 {
-		a.mu.Unlock()
-		return nil, wait, nil
-	}
-	ipRes := reserveLocked(ipSt, now, backoff)
-	userRes := reserveLocked(userSt, now, userBackoff)
-	a.mu.Unlock()
-	failWait := max(ipRes.wait, userRes.wait)
-
-	u, err := a.s.UserByUsername(username)
-	if errors.Is(err, store.ErrNotFound) {
-		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
-		return nil, failWait, ErrInvalidCredentials
-	}
-	if err != nil {
-		a.undo(ipRes, userRes)
-		return nil, 0, err
-	}
-	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(password)) != nil {
-		return nil, failWait, ErrInvalidCredentials
-	}
-
-	a.mu.Lock()
-	delete(a.loginLimits, key)
-	// A success is not a failure, but earlier misses against this username
-	// (possibly from other IPs) only decay with time.
-	userRes.undoLocked()
-	a.mu.Unlock()
-	return u, 0, nil
-}
-
-// ChangePassword verifies currentPassword, stores newPassword, revokes every
-// login session of the user and returns a fresh session token for the caller.
-// Wrong current passwords are rate-limited per user; wait > 0 means the
-// attempt was refused or has just triggered a lockout.
-func (a *Service) ChangePassword(userID int64, currentPassword, newPassword string) (newToken string, wait time.Duration, err error) {
-	now := a.now()
-	a.mu.Lock()
-	a.maybePruneLocked(now)
-	st := limitEntry(a.pwLimits, userID)
-	if w := lockRemaining(st, now); w > 0 {
-		a.mu.Unlock()
-		return "", w, nil
-	}
-	if !ValidPassword(newPassword) {
-		a.mu.Unlock()
-		return "", 0, ErrInvalidPassword
-	}
-	res := reserveLocked(st, now, backoff)
-	a.mu.Unlock()
-
-	u, err := a.s.UserByID(userID)
-	if err != nil {
-		a.undo(res)
-		return "", 0, err
-	}
-	if bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(currentPassword)) != nil {
-		return "", res.wait, ErrInvalidCredentials
-	}
-	a.mu.Lock()
-	delete(a.pwLimits, userID)
-	a.mu.Unlock()
-
-	hash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
-	if err != nil {
-		return "", 0, fmt.Errorf("hash password: %w", err)
-	}
-	tok := randomToken()
-	if err := a.s.ResetUserPassword(userID, string(hash), hashToken(tok), now.Add(SessionLifetime)); err != nil {
-		return "", 0, err
-	}
-	return tok, 0, nil
-}
-
-func (a *Service) NewLoginSession(userID int64) (string, error) {
-	tok := randomToken()
-	expires := a.now().Add(SessionLifetime)
-	if err := a.s.CreateSession(hashToken(tok), userID, expires); err != nil {
-		return "", err
-	}
-	return tok, nil
-}
-
-func (a *Service) SessionUser(rawToken string) (*store.User, error) {
-	if rawToken == "" {
-		return nil, store.ErrNotFound
-	}
-	return a.s.SessionUser(hashToken(rawToken))
-}
-
-func (a *Service) DeleteLoginSession(rawToken string) error {
-	if rawToken == "" {
-		return nil
-	}
-	return a.s.DeleteSession(hashToken(rawToken))
-}
-
-// ---- per-user non-persistent 4-digit PIN lock ----
-
-func (a *Service) PINEnabled(userID int64) bool {
-	h, err := a.s.ForUser(userID, "UTC").Setting(pinKey)
-	return err == nil && h != ""
-}
-
-// CheckPIN verifies pin for userID. wait > 0 means the attempt was refused
-// because of an active lockout, or that this miss has just triggered one.
-func (a *Service) CheckPIN(userID int64, pin string) (ok bool, wait time.Duration, err error) {
-	now := a.now()
-	a.mu.Lock()
-	a.maybePruneLocked(now)
-	st := limitEntry(a.pinLimits, userID)
-	if w := lockRemaining(st, now); w > 0 {
-		a.mu.Unlock()
-		return false, w, nil
-	}
-	res := reserveLocked(st, now, backoff)
-	a.mu.Unlock()
-
-	hash, err := a.s.ForUser(userID, "UTC").Setting(pinKey)
-	if err != nil {
-		a.undo(res)
-		return false, 0, err
-	}
-	if hash != "" && ValidPIN(pin) && bcrypt.CompareHashAndPassword([]byte(hash), []byte(pin)) == nil {
-		a.mu.Lock()
-		delete(a.pinLimits, userID)
-		a.mu.Unlock()
-		return true, 0, nil
-	}
-	return false, res.wait, nil
-}
-
-func (a *Service) SetPIN(userID int64, pin string) error {
-	if !ValidPIN(pin) {
-		return fmt.Errorf("passcode must be 4 digits")
-	}
-	h, err := bcrypt.GenerateFromPassword([]byte(pin), bcrypt.DefaultCost)
-	if err != nil {
-		return err
-	}
-	return a.s.ForUser(userID, "UTC").SetSetting(pinKey, string(h))
-}
-
-func (a *Service) DisablePIN(userID int64) error {
-	a.LockPIN(userID)
-	a.mu.Lock()
-	delete(a.pinLimits, userID)
-	a.mu.Unlock()
-	return a.s.ForUser(userID, "UTC").DeleteSetting(pinKey)
-}
-
-// LockPIN invalidates all in-memory PIN unlock tokens for userID.
-func (a *Service) LockPIN(userID int64) {
-	a.mu.Lock()
-	for tok, uid := range a.pinSessions {
-		if uid == userID {
-			delete(a.pinSessions, tok)
-		}
-	}
-	a.mu.Unlock()
-}
-
-// RevokePINToken invalidates a single in-memory PIN unlock token.
-func (a *Service) RevokePINToken(tok string) {
-	if tok == "" {
-		return
-	}
-	a.mu.Lock()
-	delete(a.pinSessions, tok)
-	a.mu.Unlock()
-}
-
-func (a *Service) NewPINSession(userID int64) string {
-	tok := randomToken()
-	a.mu.Lock()
-	a.pinSessions[tok] = userID
-	a.mu.Unlock()
-	return tok
-}
-
-func (a *Service) ValidPINSession(userID int64, tok string) bool {
-	if tok == "" {
-		return false
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	uid, ok := a.pinSessions[tok]
-	return ok && uid == userID
-}
-
+// randomToken is an opaque in-memory token (passcode unlocks).
 func randomToken() string {
 	b := make([]byte, 32)
 	_, _ = rand.Read(b)
 	return base64.RawURLEncoding.EncodeToString(b)
-}
-
-func hashToken(raw string) string {
-	sum := sha256.Sum256([]byte(raw))
-	return hex.EncodeToString(sum[:])
 }

@@ -1,9 +1,11 @@
 package store
 
 import (
+	"cmp"
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -33,11 +35,17 @@ type FolderOption struct {
 
 const folderCols = `id, name, parent_id, created_at`
 
-func scanFolder(sc interface{ Scan(...any) error }) (*Folder, error) {
+// scanFolder reads one folder row and decrypts its name.
+func (u *UserStore) scanFolder(sc interface{ Scan(...any) error }) (*Folder, error) {
 	f := &Folder{}
 	var parent sql.NullInt64
 	var created int64
-	if err := sc.Scan(&f.ID, &f.Name, &parent, &created); err != nil {
+	var name string
+	if err := sc.Scan(&f.ID, &name, &parent, &created); err != nil {
+		return nil, err
+	}
+	var err error
+	if f.Name, err = u.open("folders", "name", f.ID, name); err != nil {
 		return nil, err
 	}
 	if parent.Valid {
@@ -72,6 +80,9 @@ func (u *UserStore) CreateFolder(name string, parentID *int64) (*Folder, error) 
 	if name == "" {
 		return nil, errors.New("folder name required")
 	}
+	if _, err := u.key(); err != nil {
+		return nil, err
+	}
 	if parentID != nil && *parentID > 0 {
 		ok, err := u.folderExists(*parentID)
 		if err != nil {
@@ -81,19 +92,36 @@ func (u *UserStore) CreateFolder(name string, parentID *int64) (*Folder, error) 
 			return nil, ErrInvalidParent
 		}
 	}
-	res, err := u.s.db.Exec(
+	tx, err := u.s.db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("insert folder: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(
 		`INSERT INTO folders(user_id, name, parent_id, created_at) VALUES (?,?,?,?)`,
-		u.userID, name, nullableID(parentID), u.s.now().Unix(),
+		u.userID, "", nullableID(parentID), u.s.now().Unix(),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert folder: %w", err)
 	}
-	id, _ := res.LastInsertId()
+	id, err := res.LastInsertId()
+	if err != nil {
+		return nil, fmt.Errorf("insert folder: %w", err)
+	}
+	if err := u.sealColumns(tx, "folders", id, []string{"name"}, []string{name}); err != nil {
+		return nil, fmt.Errorf("insert folder: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("insert folder: %w", err)
+	}
 	return u.Folder(id)
 }
 
 func (u *UserStore) Folder(id int64) (*Folder, error) {
-	f, err := scanFolder(u.s.db.QueryRow(`SELECT `+folderCols+` FROM folders WHERE id=? AND user_id=?`, id, u.userID))
+	if _, err := u.key(); err != nil {
+		return nil, err
+	}
+	f, err := u.scanFolder(u.s.db.QueryRow(`SELECT `+folderCols+` FROM folders WHERE id=? AND user_id=?`, id, u.userID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -103,10 +131,15 @@ func (u *UserStore) Folder(id int64) (*Folder, error) {
 	return f, nil
 }
 
-// Folders lists all folders alphabetically (case-insensitive).
+// Folders lists all folders alphabetically (case-insensitive, then by id).
+// Names are encrypted, so SQLite cannot order them; sorting happens here
+// after decryption.
 func (u *UserStore) Folders() ([]*Folder, error) {
+	if _, err := u.key(); err != nil {
+		return nil, err
+	}
 	rows, err := u.s.db.Query(
-		`SELECT `+folderCols+` FROM folders WHERE user_id=? ORDER BY LOWER(name) ASC, id ASC`,
+		`SELECT `+folderCols+` FROM folders WHERE user_id=?`,
 		u.userID,
 	)
 	if err != nil {
@@ -115,13 +148,19 @@ func (u *UserStore) Folders() ([]*Folder, error) {
 	defer rows.Close()
 	var folders []*Folder
 	for rows.Next() {
-		f, err := scanFolder(rows)
+		f, err := u.scanFolder(rows)
 		if err != nil {
 			return nil, err
 		}
 		folders = append(folders, f)
 	}
-	return folders, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	slices.SortFunc(folders, func(a, b *Folder) int {
+		return cmp.Or(strings.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name)), cmp.Compare(a.ID, b.ID))
+	})
+	return folders, nil
 }
 
 func (u *UserStore) RenameFolder(id int64, name string) (*Folder, error) {
@@ -129,7 +168,11 @@ func (u *UserStore) RenameFolder(id int64, name string) (*Folder, error) {
 	if name == "" {
 		return nil, errors.New("folder name required")
 	}
-	res, err := u.s.db.Exec(`UPDATE folders SET name=? WHERE id=? AND user_id=?`, name, id, u.userID)
+	sealed, err := u.seal("folders", "name", id, name)
+	if err != nil {
+		return nil, err
+	}
+	res, err := u.s.db.Exec(`UPDATE folders SET name=? WHERE id=? AND user_id=?`, sealed, id, u.userID)
 	if err != nil {
 		return nil, fmt.Errorf("rename folder: %w", err)
 	}
@@ -143,6 +186,9 @@ func (u *UserStore) RenameFolder(id int64, name string) (*Folder, error) {
 // The existence check, the ancestor walk and the update share one transaction,
 // so two concurrent moves (A under B, B under A) cannot create a cycle.
 func (u *UserStore) MoveFolder(id int64, parentID *int64) (*Folder, error) {
+	if _, err := u.key(); err != nil {
+		return nil, err
+	}
 	tx, err := u.s.db.Begin()
 	if err != nil {
 		return nil, fmt.Errorf("move folder: %w", err)
@@ -198,21 +244,22 @@ func (u *UserStore) MoveFolder(id int64, parentID *int64) (*Folder, error) {
 }
 
 // DeleteFolder removes a folder, promoting its direct notes and subfolders to its parent.
+// It only touches ids, so it needs no key.
 func (u *UserStore) DeleteFolder(id int64) error {
-	f, err := u.Folder(id)
-	if errors.Is(err, ErrNotFound) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
 	tx, err := u.s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 
-	parent := nullableID(f.ParentID)
+	var parent sql.NullInt64
+	err = tx.QueryRow(`SELECT parent_id FROM folders WHERE id=? AND user_id=?`, id, u.userID).Scan(&parent)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("delete folder: %w", err)
+	}
 	if _, err := tx.Exec(`UPDATE docs SET folder_id=? WHERE folder_id=? AND user_id=?`, parent, id, u.userID); err != nil {
 		return fmt.Errorf("reparent docs: %w", err)
 	}

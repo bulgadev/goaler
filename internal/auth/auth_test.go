@@ -9,9 +9,31 @@ import (
 	"time"
 
 	"goaler/internal/store"
+	"goaler/internal/vault"
 )
 
-func newService(t *testing.T) (*Service, *store.User, *time.Time) {
+// fastKDF keeps tests quick; production uses vault.DefaultParams.
+var fastKDF = vault.Params{Memory: 64, Time: 1, Threads: 1}
+
+// testUser is a registered account together with its DEK and the recovery
+// key shown at sign-up.
+type testUser struct {
+	*store.User
+	DEK           []byte
+	RecoveryKey   string
+	RecoveryKeyID string
+}
+
+func register(t *testing.T, svc *Service, username, password string) testUser {
+	t.Helper()
+	un, err := svc.Register(username, password, "", "UTC")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return testUser{User: un.User, DEK: un.DEK, RecoveryKey: un.RecoveryKey, RecoveryKeyID: un.RecoveryKeyID}
+}
+
+func newService(t *testing.T) (*Service, testUser, *time.Time) {
 	t.Helper()
 	s, err := store.Open(filepath.Join(t.TempDir(), "a.db"))
 	if err != nil {
@@ -22,11 +44,8 @@ func newService(t *testing.T) (*Service, *store.User, *time.Time) {
 	s.SetClock(func() time.Time { return now })
 	svc := New(s)
 	svc.SetClock(func() time.Time { return now })
-	u, err := svc.Register("alice", "correct-horse-battery", "", "UTC")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return svc, u, &now
+	_ = svc.SetKDFParams(fastKDF)
+	return svc, register(t, svc, "alice", "correct-horse-battery"), &now
 }
 
 func TestValidInputs(t *testing.T) {
@@ -62,19 +81,19 @@ func TestRegisterLoginSessionsAndPasswordChange(t *testing.T) {
 
 	// Right password works and creates persistent session.
 	got, wait, err := svc.Login("ALICE", "correct-horse-battery", "1.2.3.4")
-	if err != nil || wait != 0 || got.ID != u.ID {
+	if err != nil || wait != 0 || got.User.ID != u.ID || got.RecoveryKey != "" {
 		t.Fatalf("login failed: u=%+v wait=%v err=%v", got, wait, err)
 	}
 
-	tok1, err := svc.NewLoginSession(u.ID)
+	tok1, err := svc.NewLoginSession(u.ID, got.DEK)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tok2, err := svc.NewLoginSession(u.ID)
+	tok2, err := svc.NewLoginSession(u.ID, u.DEK)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if su, err := svc.SessionUser(tok1); err != nil || su.ID != u.ID {
+	if su, _, err := svc.SessionUser(tok1); err != nil || su.ID != u.ID {
 		t.Fatalf("SessionUser failed: %+v %v", su, err)
 	}
 
@@ -85,11 +104,11 @@ func TestRegisterLoginSessionsAndPasswordChange(t *testing.T) {
 		t.Fatalf("ChangePassword: tok=%q wait=%v err=%v", tok3, wait, err)
 	}
 	for _, tok := range []string{tok1, tok2} {
-		if _, err := svc.SessionUser(tok); !errors.Is(err, store.ErrNotFound) {
+		if _, _, err := svc.SessionUser(tok); !errors.Is(err, store.ErrNotFound) {
 			t.Fatalf("old session should be revoked, got %v", err)
 		}
 	}
-	if su, err := svc.SessionUser(tok3); err != nil || su.ID != u.ID {
+	if su, _, err := svc.SessionUser(tok3); err != nil || su.ID != u.ID {
 		t.Fatalf("rotated session invalid: %+v %v", su, err)
 	}
 	if _, _, err := svc.Login("alice", "new-strong-password", "1.2.3.4"); err != nil {
@@ -99,10 +118,7 @@ func TestRegisterLoginSessionsAndPasswordChange(t *testing.T) {
 
 func TestPerUserPINAndLockout(t *testing.T) {
 	svc, u, now := newService(t)
-	bob, err := svc.Register("bob", "bob-password-123", "", "UTC")
-	if err != nil {
-		t.Fatal(err)
-	}
+	bob := register(t, svc, "bob", "bob-password-123")
 
 	if svc.PINEnabled(u.ID) {
 		t.Fatal("should start disabled")
@@ -280,24 +296,79 @@ func TestPruneLimits(t *testing.T) {
 	svc, _, now := newService(t)
 	base := *now
 	svc.mu.Lock()
-	// Locked out long ago, lockout expired, idle > 1h: must go even though fails >= 5.
-	svc.loginLimits["old:alice"] = &attemptState{fails: 8, until: base.Add(-2 * time.Hour), lastAttempt: base.Add(-3 * time.Hour)}
+	// Escalated lockout, expired, idle > 24h: pruned.
+	svc.login.byIP["old:alice"] = &attemptState{fails: 8, until: base.Add(-24 * time.Hour), lastAttempt: base.Add(-25 * time.Hour)}
+	svc.pinLimits[42] = &attemptState{fails: 5, until: base.Add(-24 * time.Hour), lastAttempt: base.Add(-25 * time.Hour)}
+	// Escalated, idle only 3h: kept, so the backoff doesn't restart from zero.
+	svc.login.byIP["escalated:alice"] = &attemptState{fails: 8, until: base.Add(-2 * time.Hour), lastAttempt: base.Add(-3 * time.Hour)}
+	// A few misses, idle > 1h: pruned.
+	svc.login.byIP["few:alice"] = &attemptState{fails: 3, lastAttempt: base.Add(-2 * time.Hour)}
 	// Still locked: kept.
-	svc.loginLimits["locked:alice"] = &attemptState{fails: 8, until: base.Add(30 * time.Minute), lastAttempt: base.Add(-30 * time.Minute)}
+	svc.login.byIP["locked:alice"] = &attemptState{fails: 8, until: base.Add(30 * time.Minute), lastAttempt: base.Add(-30 * time.Minute)}
 	// Below threshold but touched seconds ago: kept.
-	svc.loginLimits["recent:alice"] = &attemptState{fails: 3, lastAttempt: base.Add(-5 * time.Second)}
-	svc.pinLimits[42] = &attemptState{fails: 5, until: base.Add(-90 * time.Minute), lastAttempt: base.Add(-2 * time.Hour)}
+	svc.login.byIP["recent:alice"] = &attemptState{fails: 3, lastAttempt: base.Add(-5 * time.Second)}
 	svc.pruneLimitsLocked()
-	_, old := svc.loginLimits["old:alice"]
-	_, locked := svc.loginLimits["locked:alice"]
-	_, recent := svc.loginLimits["recent:alice"]
+	_, old := svc.login.byIP["old:alice"]
 	_, pin := svc.pinLimits[42]
+	_, escalated := svc.login.byIP["escalated:alice"]
+	_, few := svc.login.byIP["few:alice"]
+	_, locked := svc.login.byIP["locked:alice"]
+	_, recent := svc.login.byIP["recent:alice"]
 	svc.mu.Unlock()
-	if old || pin {
-		t.Fatal("expired idle entries with fails >= 5 should be pruned")
+	if old || pin || few {
+		t.Fatal("stale entries should be pruned")
 	}
-	if !locked || !recent {
-		t.Fatal("active lockouts and recently touched entries must be kept")
+	if !escalated || !locked || !recent {
+		t.Fatal("escalated, active and recently touched entries must be kept")
+	}
+}
+
+// Ten wrong passcodes in a row, across restarts and lockouts, sign the user
+// out everywhere.
+func TestPINSignOutAfterTooManyMisses(t *testing.T) {
+	s, err := store.Open(filepath.Join(t.TempDir(), "a.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close() })
+	now := new(time.Time)
+	*now = time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	s.SetClock(func() time.Time { return *now })
+	svc := New(s)
+	svc.SetClock(func() time.Time { return *now })
+	_ = svc.SetKDFParams(fastKDF)
+	u := register(t, svc, "pinner", "correct-horse-battery")
+	if err := svc.SetPIN(u.ID, "1234"); err != nil {
+		t.Fatal(err)
+	}
+	web, _ := svc.NewLoginSession(u.ID, u.DEK)
+	app, _ := svc.NewAppSession(u.ID, u.DEK)
+	if _, _, err := svc.SessionUser(web); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < pinSignOutAfter; i++ {
+		*now = now.Add(2 * time.Hour) // past any lockout
+		if i == 4 {
+			svc = New(s) // restart: the in-memory backoff is gone, the count isn't
+			svc.SetClock(func() time.Time { return *now })
+		}
+		if ok, _, err := svc.CheckPIN(u.ID, "0000"); ok || err != nil {
+			t.Fatalf("miss %d: ok=%v err=%v", i, ok, err)
+		}
+	}
+	*now = now.Add(2 * time.Hour)
+	if _, _, err := svc.CheckPIN(u.ID, "0000"); !errors.Is(err, ErrPINSignedOut) {
+		t.Fatalf("miss %d: err %v, want ErrPINSignedOut", pinSignOutAfter, err)
+	}
+	if _, _, err := svc.SessionUser(web); err == nil {
+		t.Fatal("web session survived")
+	}
+	if _, _, err := svc.AppSessionUser(app); err == nil {
+		t.Fatal("app session survived")
+	}
+	// The count starts over, and a right passcode resets it.
+	if ok, _, err := svc.CheckPIN(u.ID, "1234"); !ok || err != nil {
+		t.Fatalf("correct pin after sign-out: ok=%v err=%v", ok, err)
 	}
 }
 
@@ -334,10 +405,8 @@ func TestInfraErrorDoesNotCountAsFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := New(s)
-	u, err := svc.Register("carol", "carol-password-1", "", "UTC")
-	if err != nil {
-		t.Fatal(err)
-	}
+	_ = svc.SetKDFParams(fastKDF)
+	u := register(t, svc, "carol", "carol-password-1")
 	s.Close() // every lookup now fails with a non-NotFound error
 	for range 10 {
 		if _, _, err := svc.CheckPIN(u.ID, "0000"); err == nil {
@@ -352,7 +421,7 @@ func TestInfraErrorDoesNotCountAsFailure(t *testing.T) {
 	if st := svc.pinLimits[u.ID]; st != nil && (st.fails != 0 || !st.until.IsZero()) {
 		t.Fatalf("PIN infra errors were counted: %+v", st)
 	}
-	if st := svc.loginLimits["1.2.3.4:carol"]; st != nil && st.fails != 0 {
+	if st := svc.login.byIP["1.2.3.4:carol"]; st != nil && st.fails != 0 {
 		t.Fatalf("login infra errors were counted: %+v", st)
 	}
 }

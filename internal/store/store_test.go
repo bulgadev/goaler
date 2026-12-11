@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"goaler/internal/vault"
 )
 
 type clock struct{ t time.Time }
@@ -24,11 +26,37 @@ func newTestStore(t *testing.T) (*Store, *UserStore, *clock) {
 	// Wednesday 2026-12-09 10:00 UTC
 	c := &clock{t: time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)}
 	s.SetClock(c.now)
-	u, err := s.CreateUser("alice", "hash", "", "UTC")
+	_, us := newEncryptedUser(t, s, "alice", "", "UTC")
+	return s, us, c
+}
+
+// newEncryptedUser creates an account with a fresh DEK, as auth.Register
+// would, and returns it with a key-holding UserStore. The DEK is zeroed when
+// the test ends.
+func newEncryptedUser(t *testing.T, s *Store, username, email, tz string) (*User, *UserStore) {
+	t.Helper()
+	dek, err := vault.NewKey()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return s, s.ForUser(u.ID, u.Timezone), c
+	t.Cleanup(func() { vault.Zero(dek) })
+	kek, _ := vault.NewKey()
+	defer vault.Zero(kek)
+	u, err := s.CreateUser(NewUser{
+		Username: username, Email: email, Timezone: tz, PasswordHash: "hash",
+		WrapDEK: func(id int64) (string, string, error) {
+			pw, err := vault.WrapKey(kek, dek, vault.PasswordWrapAAD(id))
+			if err != nil {
+				return "", "", err
+			}
+			rec, err := vault.WrapKey(kek, dek, vault.RecoveryWrapAAD(id))
+			return pw, rec, err
+		},
+	}, dek)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u, s.ForUser(u.ID, u.Timezone, dek)
 }
 
 func mustPoints(t *testing.T, us *UserStore, total, today int) {
@@ -81,10 +109,8 @@ func TestDailyGoalResetsAndTimezone(t *testing.T) {
 	root, _, c := newTestStore(t)
 	// 2026-12-10 01:30 UTC is still Dec 9 22:30 in America/Sao_Paulo (UTC-3).
 	c.t = time.Date(2026, 12, 9, 23, 0, 0, 0, time.UTC)
-	uUTC, _ := root.CreateUser("u_utc", "h", "", "UTC")
-	uBR, _ := root.CreateUser("u_br", "h", "", "America/Sao_Paulo")
-	sUTC := root.ForUser(uUTC.ID, uUTC.Timezone)
-	sBR := root.ForUser(uBR.ID, uBR.Timezone)
+	_, sUTC := newEncryptedUser(t, root, "u_utc", "", "UTC")
+	_, sBR := newEncryptedUser(t, root, "u_br", "", "America/Sao_Paulo")
 
 	gUTC, _ := sUTC.CreateGoal("gym", KindDaily, 10)
 	gBR, _ := sBR.CreateGoal("gym", KindDaily, 10)
@@ -153,11 +179,7 @@ func TestPointsSnapshot(t *testing.T) {
 
 func TestMultiUserIsolation(t *testing.T) {
 	root, alice, _ := newTestStore(t)
-	uBob, err := root.CreateUser("bob", "hash", "", "UTC")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bob := root.ForUser(uBob.ID, uBob.Timezone)
+	_, bob := newEncryptedUser(t, root, "bob", "", "UTC")
 
 	ag, _ := alice.CreateGoal("Alice goal", KindOnce, 30)
 	alice.Complete(ag.ID)
@@ -424,19 +446,21 @@ func TestMigrateLegacySingleUserDB(t *testing.T) {
 	}
 	defer s.Close()
 
-	u, err := s.CreateUser("owner", "hash", "", "America/Sao_Paulo")
-	if err != nil {
-		t.Fatal(err)
+	u, us := newEncryptedUser(t, s, "owner", "", "America/Sao_Paulo")
+	if _, err := s.ClaimLegacyData(u.ID, nil); !errors.Is(err, ErrLocked) {
+		t.Fatalf("claiming into an encrypted account without its key = %v, want ErrLocked", err)
 	}
-	stats, err := s.ClaimLegacyData(u.ID)
+	stats, err := s.ClaimLegacyData(u.ID, us.dek)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if stats.Goals != 1 || stats.Notes != 1 || stats.Folders != 1 || stats.Docs != 1 || stats.Settings != 1 {
 		t.Fatalf("unexpected claim stats: %+v", stats)
 	}
-
-	us := s.ForUser(u.ID, u.Timezone)
+	assertNoPlaintext(t, s, "Legacy goal", "Legacy note", "hello", "Legacy folder", "Legacy doc", "<p>hi</p>")
+	if fs, err := us.Folders(); err != nil || len(fs) != 1 || fs[0].Name != "Legacy folder" {
+		t.Fatalf("claimed folders = %+v, %v", fs, err)
+	}
 	if pts, _ := us.Points(); pts.Total != 25 {
 		t.Fatalf("migrated points = %+v", pts)
 	}
@@ -653,5 +677,55 @@ func TestMarkdownLinkDestinations(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Fatalf("markdown %q missing %q", got, want)
 		}
+	}
+}
+
+// A database from before app sessions and encryption at rest: its sessions
+// hold no wrapped DEK, so they are dropped on open and can never resolve.
+func TestMigrateSessionKindAndDocVersion(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "v1.db")
+	raw, err := sql.Open("sqlite", "file:"+dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = raw.Exec(`
+	CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE COLLATE NOCASE, email TEXT NOT NULL DEFAULT '', password_hash TEXT NOT NULL, timezone TEXT NOT NULL DEFAULT 'UTC', created_at INTEGER NOT NULL);
+	CREATE TABLE sessions (token_hash TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL);
+	CREATE TABLE docs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL DEFAULT 0, folder_id INTEGER, title TEXT NOT NULL DEFAULT '', content TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+	INSERT INTO users(username, password_hash, created_at) VALUES ('alice', '$2a$10$legacy', 1);
+	INSERT INTO sessions(token_hash, user_id, expires_at, created_at) VALUES ('h1', 1, 9999999999, 1);
+	INSERT INTO docs(user_id, title, content, created_at, updated_at) VALUES (1, 'Old', '<p>hi</p>', 1, 1);
+	`)
+	raw.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for _, kind := range []SessionKind{SessionWeb, SessionApp} {
+		if _, _, err := s.SessionUser("h1", kind); err != ErrNotFound {
+			t.Fatalf("legacy session must not resolve as %s: %v", kind, err)
+		}
+	}
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sessions`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("legacy sessions left: %d %v", n, err)
+	}
+	u, err := s.UserByID(1)
+	if err != nil || u.Encrypted() || u.WrappedDEKRecovery != "" {
+		t.Fatalf("legacy user = %+v, %v", u, err)
+	}
+	// Reopening is idempotent.
+	s.Close()
+	if s, err = Open(dbPath); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var version int64
+	if err := s.db.QueryRow(`SELECT version FROM docs WHERE id=1`).Scan(&version); err != nil || version != 0 {
+		t.Fatalf("doc version = %d, %v", version, err)
 	}
 }

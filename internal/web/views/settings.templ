@@ -13,6 +13,7 @@ templ SettingsPage(d SettingsData) {
 					<span class="brand">Settings</span>
 				</div>
 			</header>
+			@recoveryBanner()
 			<main class="settings-main">
 				if d.Notice != "" {
 					<p class="settings-msg ok" role="status">{ d.Notice }</p>
@@ -21,14 +22,13 @@ templ SettingsPage(d SettingsData) {
 					<p class="settings-msg err" role="alert">{ d.Error }</p>
 				}
 				<section class="settings-sec">
-					<h2 class="settings-heading">Account</h2>
 					<form class="group settings-form" method="post" action="/settings/profile">
 						<div class="settings-row">
 							<span class="settings-label">Username</span>
 							<span class="settings-val">{ d.User.Username }</span>
 						</div>
 						<label class="settings-field">
-							<span>Email <small>(optional)</small></span>
+							<span>Email</span>
 							<input type="email" name="email" value={ d.User.Email } placeholder="Not set" autocomplete="email"/>
 						</label>
 						<label class="settings-field">
@@ -45,7 +45,6 @@ templ SettingsPage(d SettingsData) {
 					</form>
 				</section>
 				<section class="settings-sec">
-					<h2 class="settings-heading">Passcode</h2>
 					<div class="group">
 						if d.Passcode {
 							<a class="row" href="/settings/passcode/off" role="switch" aria-checked="true">
@@ -73,12 +72,8 @@ templ SettingsPage(d SettingsData) {
 							</a>
 						}
 					</div>
-					<p class="settings-hint">
-						Your account stays signed in. The passcode locks the screen when you close the browser or desktop app.
-					</p>
 				</section>
 				<section class="settings-sec">
-					<h2 class="settings-heading">Password</h2>
 					<form class="group settings-form" method="post" action="/settings/password">
 						<label class="settings-field">
 							<span>Current password</span>
@@ -97,9 +92,23 @@ templ SettingsPage(d SettingsData) {
 						</div>
 					</form>
 				</section>
+				<section class="settings-sec" id="recovery-key">
+					<form class="group settings-form" method="post" action="/settings/recovery-key">
+						<div class="settings-row">
+							<span class="settings-label">Recovery key</span>
+						</div>
+						<p class="settings-hint">Resets a forgotten password without losing your notes. A new key replaces the old one.</p>
+						<label class="settings-field">
+							<span>Current password</span>
+							<input type="password" name="current_password" required autocomplete="current-password"/>
+						</label>
+						<div class="settings-actions">
+							<button type="submit" class="btn-secondary btn-sm">New recovery key</button>
+						</div>
+					</form>
+				</section>
 				if d.Desktop {
 					<section class="settings-sec">
-						<h2 class="settings-heading">Desktop Server</h2>
 						<div class="group">
 							<a class="row" href="/_desktop/server">
 								<span class="row-label">Server</span>

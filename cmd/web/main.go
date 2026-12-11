@@ -39,6 +39,20 @@ func envBool(key string, fallback bool) bool {
 	return b
 }
 
+// claim moves pre-multiuser rows into u, encrypting them when dek is set.
+func claim(s *store.Store, u *store.User, dek []byte) {
+	st, err := s.ClaimLegacyData(u.ID, dek)
+	if err != nil {
+		log.Fatal(err)
+	}
+	state := "plaintext until first login"
+	if dek != nil {
+		state = "encrypted"
+	}
+	fmt.Printf("claimed legacy data for %q (id=%d, %s): goals=%d notes=%d folders=%d docs=%d settings=%d\n",
+		u.Username, u.ID, state, st.Goals, st.Notes, st.Folders, st.Docs, st.Settings)
+}
+
 func main() {
 	addr := flag.String("addr", envString("GOALER_ADDR", ":8080"), "listen address")
 	dbPath := flag.String("db", envString("GOALER_DB", "goaler.db"), "SQLite database path")
@@ -51,7 +65,8 @@ func main() {
 	createUser := flag.String("create-user", "", "create a user account and exit (provide password via GOALER_USER_PASSWORD)")
 	userEmail := flag.String("user-email", "", "optional email when using -create-user")
 	userTZ := flag.String("user-tz", "UTC", "IANA timezone when using -create-user")
-	claimLegacy := flag.String("claim-legacy-to", "", "assign pre-multiuser rows (user_id=0) to this username and exit")
+	claimLegacy := flag.String("claim-legacy-to", "", "assign pre-multiuser rows (user_id=0) to this username and exit (encrypted accounts also need GOALER_USER_PASSWORD)")
+	vacuum := flag.Bool("vacuum", false, "rewrite the database without free pages (VACUUM + WAL truncate), scrubbing deleted or pre-encryption plaintext, and exit")
 	flag.Parse()
 
 	s, err := store.Open(*dbPath)
@@ -60,23 +75,44 @@ func main() {
 	}
 	defer s.Close()
 
+	if *vacuum {
+		if err := s.ScrubFreePages(); err != nil {
+			s.Close()
+			log.Fatal(err)
+		}
+		fmt.Printf("scrubbed free pages of %s\n", *dbPath)
+		return
+	}
+
 	if *createUser != "" {
 		password := os.Getenv("GOALER_USER_PASSWORD")
 		if password == "" {
 			log.Fatal("GOALER_USER_PASSWORD must be set when using -create-user")
 		}
 		svc := auth.New(s)
-		u, err := svc.Register(*createUser, password, *userEmail, *userTZ)
+		un, err := svc.Register(*createUser, password, *userEmail, *userTZ)
 		if err != nil {
 			if errors.Is(err, store.ErrUsernameTaken) {
 				log.Fatalf("user %q already exists", *createUser)
 			}
 			log.Fatal(err)
 		}
+		u := un.User
 		fmt.Printf("created user %q (id=%d, tz=%s)\n", u.Username, u.ID, u.Timezone)
-		if *claimLegacy == "" {
+		fmt.Printf("\nRecovery key (shown once, not stored anywhere):\n\n    %s\n\n", un.RecoveryKey)
+		fmt.Println("Save it somewhere safe. Without the password or this key, the account's data cannot be decrypted.")
+		fmt.Println("The web app asks the user to confirm (or replace) this key on first sign-in.")
+		switch {
+		case *claimLegacy == "":
+			un.Close()
+			return
+		case strings.EqualFold(*claimLegacy, u.Username):
+			// Claim straight into the account just created, with its key.
+			claim(s, u, un.DEK)
+			un.Close()
 			return
 		}
+		un.Close() // claiming into another account: handled below
 	}
 
 	if *claimLegacy != "" {
@@ -84,12 +120,21 @@ func main() {
 		if err != nil {
 			log.Fatalf("lookup user %q: %v", *claimLegacy, err)
 		}
-		st, err := s.ClaimLegacyData(u.ID)
-		if err != nil {
-			log.Fatal(err)
+		if !u.Encrypted() {
+			// Rows stay plaintext until the account's first login upgrades it.
+			claim(s, u, nil)
+			return
 		}
-		fmt.Printf("claimed legacy data for %q (id=%d): goals=%d notes=%d folders=%d docs=%d settings=%d\n",
-			u.Username, u.ID, st.Goals, st.Notes, st.Folders, st.Docs, st.Settings)
+		password := os.Getenv("GOALER_USER_PASSWORD")
+		if password == "" {
+			log.Fatalf("user %q is encrypted: set GOALER_USER_PASSWORD to unlock its key", u.Username)
+		}
+		un, _, err := auth.New(s).Login(u.Username, password, "cli")
+		if err != nil {
+			log.Fatalf("unlock %q: %v", u.Username, err)
+		}
+		defer un.Close()
+		claim(s, un.User, un.DEK)
 		return
 	}
 

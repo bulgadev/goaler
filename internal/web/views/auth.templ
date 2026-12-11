@@ -8,6 +8,8 @@ templ AuthPage(d AuthPageData) {
 			<meta name="viewport" content="width=device-width, initial-scale=1"/>
 			if d.Mode == "signup" {
 				<title>Create account · Goaler</title>
+			} else if d.Mode == "recover" {
+				<title>Recover account · Goaler</title>
 			} else {
 				<title>Sign in · Goaler</title>
 			}
@@ -49,6 +51,31 @@ templ AuthPage(d AuthPageData) {
 							</form>
 							<p class="auth-foot">Already have an account? <a href="/login">Sign in</a></p>
 						}
+					} else if d.Mode == "recover" {
+						<h1>Recover account</h1>
+						if d.Error != "" {
+							<p class="auth-error" role="alert">{ d.Error }</p>
+						}
+						<form method="post" action="/recover" class="auth-form" autocomplete="off">
+							<label class="field">
+								<span>Username</span>
+								<input type="text" name="username" value={ d.Username } required autofocus autocomplete="username"/>
+							</label>
+							<label class="field">
+								<span>Recovery key</span>
+								<textarea name="recovery_key" class="recovery-input" rows="2" required spellcheck="false" autocapitalize="characters" autocomplete="off" placeholder="XXXX-XXXX-XXXX-…"></textarea>
+							</label>
+							<label class="field">
+								<span>New password</span>
+								<input type="password" name="new_password" required autocomplete="new-password" minlength="8" maxlength="72"/>
+							</label>
+							<label class="field">
+								<span>Confirm new password</span>
+								<input type="password" name="confirm_password" required autocomplete="new-password" minlength="8" maxlength="72"/>
+							</label>
+							<button type="submit" class="btn-primary auth-submit">Reset password</button>
+						</form>
+						<p class="auth-foot"><a href="/login">Back to sign in</a></p>
 					} else {
 						<h1>Sign in</h1>
 						if d.Error != "" {
@@ -66,6 +93,7 @@ templ AuthPage(d AuthPageData) {
 							</label>
 							<button type="submit" class="btn-primary auth-submit">Sign in</button>
 						</form>
+						<p class="auth-foot auth-forgot">Forgot password? <a href="/recover">Recover with key</a></p>
 						if d.AllowSignup {
 							<p class="auth-foot">No account yet? <a href="/signup">Create one</a></p>
 						}
@@ -79,6 +107,48 @@ templ AuthPage(d AuthPageData) {
 				</div>
 			</main>
 			<script src="/static/auth.js"></script>
+		</body>
+	</html>
+}
+
+// RecoveryKeyPage shows a freshly generated recovery key once. It is the
+// only moment the key exists in readable form; the server keeps no copy.
+templ RecoveryKeyPage(d RecoveryKeyData) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>Recovery key · Goaler</title>
+			<meta name="robots" content="noindex, nofollow"/>
+			<link rel="icon" href="/static/icon.svg"/>
+			<link rel="stylesheet" href="/static/app.css"/>
+		</head>
+		<body class="auth-body">
+			<main class="auth-wrap">
+				<div class="auth-card">
+					<span class="auth-head">
+						<img src="/static/icon.svg" alt="" width="36" height="36"/>
+						<span>Goaler</span>
+					</span>
+					<h1>{ d.title() }</h1>
+					<p class="auth-notice">{ d.message() } It won't be shown again.</p>
+					<code class="recovery-key" id="recovery-key" translate="no">{ d.Key }</code>
+					<div class="recovery-tools">
+						<button type="button" class="btn-secondary btn-sm" id="recovery-copy" data-target="recovery-key">Copy</button>
+					</div>
+					<form method="post" action="/recovery-key/ack" class="auth-form">
+						<input type="hidden" name="next" value={ d.Next }/>
+						<input type="hidden" name="key_id" value={ d.KeyID }/>
+						<label class="check-field">
+							<input type="checkbox" name="saved" value="1" required/>
+							<span>I saved my recovery key</span>
+						</label>
+						<button type="submit" class="btn-primary auth-submit">Continue</button>
+					</form>
+				</div>
+			</main>
+			<script src="/static/recovery.js"></script>
 		</body>
 	</html>
 }

@@ -12,6 +12,7 @@ templ DocsPage(p store.Points, roots []*store.FolderNode, rootDocs []*store.Doc,
 		@head("Notes · Goaler")
 		<body class="docs-page" data-native-export={ boolStr(nativeExport) }>
 			@topBar("docs", p)
+			@recoveryBanner()
 			@DocsWorkspace(roots, rootDocs, folders, active, false)
 			<script src="/static/docs.js"></script>
 		</body>
