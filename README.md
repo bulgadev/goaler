@@ -96,6 +96,10 @@ Each completion records its own point snapshot, so editing a goal's point value 
 - The Todo view keeps colored quick notes below the goal checklist. Clicking outside a popup saves it; Escape discards; clearing a note deletes it.
 - The Notes tab (`/docs`) provides a rich-text editor with nested folders, drag-and-drop moving, inline Markdown shortcuts (`**bold**`, `*italic*`, `` `code` ``, `---`), autosave, and `.md` export. HTML is sanitized server-side on save.
 
+### Calendar
+
+Off by default; turn it on in Settings and a Calendar tab appears. It shows a month (weeks start on Monday, like weekly goals) and, beside it, the selected day: its events and the goals completed that day with the points they paid. Tap a day to select it, tap it again (or `+`) to add an event. Events have a title, a date, an optional start time (empty means all day), a color, and can repeat weekly, monthly or yearly. A monthly event on the 31st skips shorter months; a yearly one on Feb 29 only shows in leap years. Turning the calendar off hides it and keeps the events.
+
 ### Accounts and passcode lock
 
 - Accounts use username + password (Argon2id). Email is optional and can be added later in Settings.
@@ -145,7 +149,7 @@ Debug builds may reach `http://10.0.2.2` (the host machine from the emulator); r
 
 ### Security & encryption
 
-Each account's content is encrypted at rest with its own key: goal titles, sticky notes, folder names, notes and email (XChaCha20-Poly1305, bound to owner, table, column and row). The key is stored only wrapped under the password (Argon2id + HKDF), the recovery key, and each live session token, none of which is written to disk. A copied database or backup holds ciphertext for content. Timestamps, points, colors and folder structure stay readable so the server can sort and total them.
+Each account's content is encrypted at rest with its own key: goal titles, sticky notes, folder names, notes, calendar events (title, date and time) and email (XChaCha20-Poly1305, bound to owner, table, column and row). The key is stored only wrapped under the password (Argon2id + HKDF), the recovery key, and each live session token, none of which is written to disk. A copied database or backup holds ciphertext for content. Timestamps, points, colors and folder structure stay readable so the server can sort and total them.
 
 This is not end-to-end encryption: a compromised running server can read data for signed-in users. [SECURITY.md](SECURITY.md) has the key hierarchy, threat model, data classification and key lifecycle.
 
@@ -158,6 +162,7 @@ Upgrading from a pre-encryption version signs everyone out once. On first start 
 - Not end-to-end encrypted; see [SECURITY.md](SECURITY.md) for what is and is not protected.
 - The desktop and Android apps save note drafts offline, but goals and sticky notes still need a connection to change.
 - The desktop client has no drag and drop in the notes tree (use right-click, Move to) and no spell checking.
+- The calendar is web only for now (not in `/api/v1`, the Android or desktop apps, or MCP). Editing or deleting a repeating event changes the whole series; there are no per-occurrence exceptions, reminders or calendar import/export.
 
 ## License
 

@@ -38,7 +38,7 @@ func NewCalendarData(selected, today time.Time, occ map[time.Time][]*store.Event
 			evs := occ[day]
 			cd := CalDay{Date: day, Events: evs}
 			if len(evs) > maxCellEvents {
-				cd.Events, cd.More = evs[:maxCellEvents-1], len(evs)-maxCellEvents+1
+				cd.Events, cd.More = evs[:maxCellEvents], len(evs)-maxCellEvents
 			}
 			week[i] = cd
 			day = day.AddDate(0, 0, 1)

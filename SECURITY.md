@@ -8,7 +8,7 @@ To report a vulnerability, open a private security advisory on the GitHub reposi
 
 ## 1. Overview and key hierarchy
 
-Goaler uses **session-wrapped per-user encryption at rest**. Every account has its own random 256-bit **data-encryption key (DEK)**. All personal content (goal titles, sticky notes, folder names, rich-text docs, email address) is encrypted under that DEK before it reaches SQLite. The DEK itself is never stored in the clear. It is stored only *wrapped* (encrypted) under key-encryption keys (KEKs) that come from secrets the server does not keep: the user's password, the user's recovery key, and each live session's bearer token.
+Goaler uses **session-wrapped per-user encryption at rest**. Every account has its own random 256-bit **data-encryption key (DEK)**. All personal content (goal titles, sticky notes, folder names, rich-text docs, calendar events, email address) is encrypted under that DEK before it reaches SQLite. The DEK itself is never stored in the clear. It is stored only *wrapped* (encrypted) under key-encryption keys (KEKs) that come from secrets the server does not keep: the user's password, the user's recovery key, and each live session's bearer token.
 
 ```
                         ┌───────────────────────────── stored in users.password_hash ─────────┐
@@ -135,8 +135,10 @@ Every column in `goaler.db`:
 | | `name` | **encrypted** | Content. Sorted in Go after decryption |
 | `docs` | `id`, `user_id`, `folder_id`, `version`, `created_at`, `updated_at` | plaintext | Ordering and optimistic concurrency (`version`) |
 | | `title`, `content` | **encrypted** | Content. HTML is sanitized *before* encryption |
+| `events` | `id`, `user_id`, `color`, `recur`, `created_at`, `updated_at` | plaintext | Display only. `recur` (weekly, monthly, yearly) says how often, not when |
+| | `title`, `day`, `time_of_day` | **encrypted** | Content. A schedule is personal, so the date and time are sealed too; the month view decrypts the user's events and filters them in Go |
 | `settings` | `user_id`, `key` | plaintext | |
-| | `value` (`pin_hash`, `pin_fails`, `recovery_key_pending`) | bcrypt hash / counter / key ID | See below and §2 "Recovery keys" |
+| | `value` (`pin_hash`, `pin_fails`, `recovery_key_pending`, `calendar_enabled`) | bcrypt hash / counter / key ID / on-off flag | See below and §2 "Recovery keys" |
 
 **Why the passcode is not encrypted or part of the key hierarchy.** The optional 4-digit passcode has about 13 bits of entropy. No KDF can make that into a meaningful key, and its bcrypt hash can be brute-forced offline in seconds by anyone holding the database. It is therefore deliberately an *access gate* in front of an already-unlocked session, not a secret protecting data. Its strength comes from three things: unlock state lives only in server memory and a browser-session cookie; misses are throttled; and the 10th consecutive miss deletes every session row, which destroys every session-wrapped copy of the DEK (see §5). Knowing the passcode gives an attacker nothing without a session token.
 

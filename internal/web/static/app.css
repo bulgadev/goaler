@@ -353,7 +353,7 @@ html:has(.pin-body) { height: 100%; }
   .sheet textarea { max-height: 50dvh; }
   .sheet-bar .icon-btn { width: 44px; height: 44px; }
   .swatch { width: 30px; height: 30px; }
-  .note-sheet .swatches { flex-basis: 100%; justify-content: space-between; }
+  .note-sheet .swatches, .event-sheet .swatches { flex-basis: 100%; justify-content: space-between; }
   .chip { padding: 8px 14px; }
   /* iOS zooms into any focused field smaller than 16px. */
   .sheet textarea, .pts-field input, .field input, .field textarea,
@@ -1154,13 +1154,14 @@ a.auth-submit { text-align: center; text-decoration: none; display: block; box-s
 }
 .cal-wd span { padding-left: 10px; }
 .cal-days {
-  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-auto-rows: minmax(92px, 1fr);
-  min-height: calc(100dvh - 64px - 20px - 56px - 24px - 104px);
+  display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); grid-auto-rows: minmax(0, 1fr);
+  /* Fill the window above the FAB, so every week gets the same height. */
+  height: calc(100dvh - 64px - 20px - 56px - 24px - 104px); min-height: 500px;
   border: 1px solid var(--line); border-radius: 8px; overflow: hidden;
 }
 .cal-day {
   display: flex; flex-direction: column; gap: 2px;
-  padding: 6px 6px 8px;
+  padding: 6px 6px 8px; overflow: hidden;
   border-right: 1px solid var(--line); border-bottom: 1px solid var(--line);
   cursor: pointer; transition: background .12s var(--ease);
 }
@@ -1220,6 +1221,8 @@ a.auth-submit { text-align: center; text-decoration: none; display: block; box-s
 }
 .sheet .when-field:focus { border-color: var(--faint); }
 .event-sheet .ev-repeat { margin-top: 10px; }
+/* The selected chip's yellow alone vanishes on a colored sheet. */
+.event-sheet .chip:has(:checked) { border-color: rgba(32, 33, 36, .45); }
 .event-sheet:has([name=color][value=red]:checked) { --note: var(--c-red); }
 .event-sheet:has([name=color][value=orange]:checked) { --note: var(--c-orange); }
 .event-sheet:has([name=color][value=yellow]:checked) { --note: var(--c-yellow); }
@@ -1232,6 +1235,8 @@ a.auth-submit { text-align: center; text-decoration: none; display: block; box-s
 /* Three tabs and the brand don't fit a small phone; the Todo tab is home anyway. */
 @media (max-width: 440px) {
   .bar-tabs:has(.tab:nth-child(3)) .brand { display: none; }
+  .bar-tabs:has(.tab:nth-child(3)) .tabs { grid-column: 2; }
+  .bar-tabs:has(.tab:nth-child(3)) .bar-right { grid-column: 3; }
   .bar-tabs:has(.tab:nth-child(3)) .tab { padding: 6px 12px; }
 }
 
@@ -1242,7 +1247,7 @@ a.auth-submit { text-align: center; text-decoration: none; display: block; box-s
   .cal-head { height: 52px; }
   .cal-wd span { padding: 0; text-align: center; font-size: 0; }
   .cal-wd span::before { content: attr(data-short); font-size: 12px; }
-  .cal-days { grid-auto-rows: 54px; min-height: 0; border: 0; border-radius: 0; }
+  .cal-days { grid-auto-rows: 54px; height: auto; min-height: 0; border: 0; border-radius: 0; }
   .cal-day { align-items: center; gap: 4px; padding: 4px 0; border: 0; border-radius: 10px; }
   .cal-day:hover { background: none; }
   .cal-day.sel { background: #fef7e0; }
@@ -1250,9 +1255,9 @@ a.auth-submit { text-align: center; text-decoration: none; display: block; box-s
   .cal-evs { flex-direction: row; justify-content: center; gap: 3px; pointer-events: none; }
   .ev {
     width: 6px; height: 6px; padding: 0; border-radius: 50%; font-size: 0; line-height: 0;
-    background: color-mix(in srgb, var(--note), #000 28%);
+    background: color-mix(in srgb, var(--note), #000 22%);
   }
-  .ev:nth-child(n + 4), .ev-more { display: none; }
+  .ev-more { display: none; }
   .cal-side { padding: 0 2px; }
   .day-head { min-height: 0; }
   .day-ev { padding: 12px 10px; }
