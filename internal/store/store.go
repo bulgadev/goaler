@@ -1,7 +1,7 @@
 // Package store persists users, sessions, goals, completions, notes, folders,
-// docs, and per-user settings in SQLite.
+// docs, calendar events, and per-user settings in SQLite.
 //
-// Personal content (goal titles, sticky notes, folder names, docs, email) is
+// Personal content (goal titles, sticky notes, folder names, docs, events, email) is
 // encrypted at rest with the owning user's data key (DEK); see crypt.go and
 // SECURITY.md. Content is only reachable through a UserStore built with that
 // key (ForUser). Plaintext metadata that the server needs without the key,
@@ -113,6 +113,18 @@ CREATE TABLE IF NOT EXISTS docs (
 	created_at INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS events (
+	id          INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	title       TEXT    NOT NULL DEFAULT '',
+	day         TEXT    NOT NULL DEFAULT '',
+	time_of_day TEXT    NOT NULL DEFAULT '',
+	color       TEXT    NOT NULL DEFAULT 'default',
+	recur       TEXT    NOT NULL DEFAULT '' CHECK (recur IN ('','weekly','monthly','yearly')),
+	created_at  INTEGER NOT NULL,
+	updated_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_events_user ON events(user_id);
 CREATE TABLE IF NOT EXISTS settings (
 	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	key     TEXT    NOT NULL,

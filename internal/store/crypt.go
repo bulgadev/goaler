@@ -28,6 +28,10 @@ var encryptedTables = []struct {
 	{"docs", []string{"title", "content"}},
 }
 
+// The events table (title, day, time_of_day) is encrypted the same way but is
+// not listed above: it was added after encryption at rest, so it never holds
+// legacy plaintext rows for the upgrade and claim paths to seal.
+
 // validDEK reports whether dek is usable: the right length and not
 // all-zero. A DEK that was zeroed after its request ended must never be used
 // to encrypt, so a zeroed key counts as "no key".
