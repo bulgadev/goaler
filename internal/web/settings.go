@@ -80,14 +80,30 @@ func (h *handler) lockNow(w http.ResponseWriter, r *http.Request) {
 // ---- settings ----
 
 func (h *handler) renderSettings(w http.ResponseWriter, r *http.Request, u *store.User, notice, errMsg string) {
-	render(w, r, views.SettingsPage(views.SettingsData{
-		User:      u,
-		Passcode:  h.auth.PINEnabled(u.ID),
-		Notice:    notice,
-		Error:     errMsg,
-		Desktop:   isDesktopRequest(r),
-		ServerURL: desktopServerURL(r),
-	}))
+	d := views.SettingsData{
+		User:         u,
+		Passcode:     h.auth.PINEnabled(u.ID),
+		Notice:       notice,
+		Error:        errMsg,
+		Desktop:      isDesktopRequest(r),
+		ServerURL:    desktopServerURL(r),
+		MCPAvailable: h.enableMCP,
+	}
+	if h.enableMCP {
+		d.MCPURL = h.mcp.MCPURL(r)
+		if enabled, err := h.s.MCPEnabled(u.ID); err == nil {
+			d.MCPEnabled = enabled
+		}
+		if d.MCPEnabled {
+			if grants, err := h.s.ListOAuthGrants(u.ID); err == nil {
+				d.MCPGrants = grants
+			}
+			if pats, err := h.s.ListMCPPATS(u.ID); err == nil {
+				d.MCPPATS = pats
+			}
+		}
+	}
+	render(w, r, views.SettingsPage(d))
 }
 
 func (h *handler) settings(w http.ResponseWriter, r *http.Request) {

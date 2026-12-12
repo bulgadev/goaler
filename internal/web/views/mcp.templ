@@ -1,0 +1,233 @@
+package views
+
+import "strconv"
+
+templ mcpSettingsSection(d SettingsData) {
+	<section class="settings-sec" id="mcp">
+		<div class="group">
+			<form method="post" action="/settings/mcp/toggle" class="row-form">
+				if d.MCPEnabled {
+					<input type="hidden" name="enabled" value="0"/>
+					<button type="submit" class="row row-btn" role="switch" aria-checked="true">
+						@icon("plug")
+						<span class="row-label">MCP &amp; AI Agents</span>
+						<span class="switch"></span>
+					</button>
+				} else {
+					<input type="hidden" name="enabled" value="1"/>
+					<button type="submit" class="row row-btn" role="switch" aria-checked="false">
+						@icon("plug")
+						<span class="row-label">MCP &amp; AI Agents</span>
+						<span class="switch"></span>
+					</button>
+				}
+			</form>
+			<div class="mcp-body">
+				if !d.MCPEnabled {
+					<p class="settings-hint">Off by default. Enable to connect Claude custom connectors or other MCP agents to this account.</p>
+				} else {
+					<p class="settings-hint">Paste this URL into Claude’s “Add custom connector” or any remote MCP client. Turning this switch off immediately revokes every connected app and token.</p>
+					<div class="mcp-url-row">
+						<code class="mcp-url" id="mcp-server-url" translate="no">{ d.MCPURL }</code>
+						<button type="button" class="btn-secondary btn-sm" data-copy-target="mcp-server-url">Copy</button>
+					</div>
+					<div class="mcp-subhead">Connected OAuth apps</div>
+					if len(d.MCPGrants) == 0 {
+						<p class="settings-hint">No apps connected yet.</p>
+					} else {
+						<ul class="mcp-list">
+							for _, g := range d.MCPGrants {
+								<li class="mcp-item">
+									<div class="mcp-item-info">
+										<span class="mcp-item-name">{ g.ClientName }</span>
+										<span class="mcp-item-meta">
+											<span class="mcp-badge">{ scopeLabel(g.Scope) }</span>
+											<span>Last used { formatDate(g.LastUsedAt) }</span>
+										</span>
+									</div>
+									<form method="post" action={ templ.SafeURL("/settings/mcp/grants/" + strconv.FormatInt(g.ID, 10) + "/revoke") }>
+										<button type="submit" class="btn-secondary btn-sm danger-btn">Revoke</button>
+									</form>
+								</li>
+							}
+						</ul>
+					}
+					<div class="mcp-subhead">Personal access tokens</div>
+					if len(d.MCPPATS) > 0 {
+						<ul class="mcp-list">
+							for _, p := range d.MCPPATS {
+								<li class="mcp-item">
+									<div class="mcp-item-info">
+										<span class="mcp-item-name">{ p.Name }</span>
+										<span class="mcp-item-meta">
+											<span class="mcp-badge">{ scopeLabel(p.Scope) }</span>
+											if p.ExpiresAt.IsZero() {
+												<span>No expiry</span>
+											} else {
+												<span>Expires { formatDate(p.ExpiresAt) }</span>
+											}
+											<span>· Last used { formatDate(p.LastUsedAt) }</span>
+										</span>
+									</div>
+									<form method="post" action={ templ.SafeURL("/settings/mcp/pats/" + strconv.FormatInt(p.ID, 10) + "/revoke") }>
+										<button type="submit" class="btn-secondary btn-sm danger-btn">Revoke</button>
+									</form>
+								</li>
+							}
+						</ul>
+					}
+					<form method="post" action="/settings/mcp/pats" class="mcp-pat-form">
+						<label class="settings-field">
+							<span>New token name</span>
+							<input type="text" name="name" required maxlength="64" placeholder="e.g. Claude Code laptop"/>
+						</label>
+						<div class="mcp-pat-grid">
+							<label class="settings-field">
+								<span>Access</span>
+								<select name="scope">
+									<option value="read">Read-only</option>
+									<option value="write" selected>Read &amp; write</option>
+								</select>
+							</label>
+							<label class="settings-field">
+								<span>Expiration</span>
+								<select name="expiry">
+									<option value="30d">30 days</option>
+									<option value="90d" selected>90 days</option>
+									<option value="365d">1 year</option>
+									<option value="never">Never</option>
+								</select>
+							</label>
+						</div>
+						<div class="settings-actions">
+							<button type="submit" class="btn-secondary btn-sm">Create token</button>
+						</div>
+					</form>
+				}
+			</div>
+		</div>
+	</section>
+	if d.MCPEnabled {
+		<script src="/static/recovery.js"></script>
+	}
+}
+
+// OAuthConsentPage asks the signed-in user to approve or deny an OAuth 2.1
+// remote MCP connector and lets them choose Read-only vs Read & write access.
+templ OAuthConsentPage(d OAuthConsentData) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			@viewport()
+			<title>Authorize connector · Goaler</title>
+			<meta name="robots" content="noindex, nofollow"/>
+			@appIcons("#ffffff")
+			<link rel="stylesheet" href="/static/app.css"/>
+		</head>
+		<body class="auth-body">
+			<main class="auth-wrap">
+				<div class="auth-card">
+					<a class="auth-head" href="/">
+						<img src="/static/icon.svg" alt="" width="36" height="36"/>
+						<span>Goaler</span>
+					</a>
+					if d.Error != "" {
+						<h1>Authorization error</h1>
+						<p class="auth-error" role="alert">{ d.Error }</p>
+						<p class="auth-foot"><a href="/">Back to Goaler</a></p>
+					} else if d.MCPDisabled {
+						<h1>MCP is turned off</h1>
+						<p class="auth-notice">
+							<strong>{ d.ClientName }</strong> wants to connect to <strong>{ d.Username }</strong>, but MCP &amp; AI Agents is currently disabled for your account.
+						</p>
+						<div class="auth-form">
+							<a href="/settings#mcp" class="btn-primary auth-submit">Open Settings to enable MCP</a>
+							<a href="/" class="btn-secondary auth-submit">Cancel</a>
+						</div>
+					} else {
+						<h1>Connect { d.ClientName }?</h1>
+						<p class="auth-notice">
+							Signed in as <strong>{ d.Username }</strong>. Approving lets <strong>{ d.ClientName }</strong> ({ d.RedirectOrigin }) access your Goaler data via MCP.
+						</p>
+						<form method="post" action="/oauth/authorize" class="auth-form">
+							<input type="hidden" name="response_type" value="code"/>
+							<input type="hidden" name="client_id" value={ d.ClientID }/>
+							<input type="hidden" name="redirect_uri" value={ d.RedirectURI }/>
+							<input type="hidden" name="code_challenge" value={ d.CodeChallenge }/>
+							<input type="hidden" name="code_challenge_method" value="S256"/>
+							if d.State != "" {
+								<input type="hidden" name="state" value={ d.State }/>
+							}
+							if d.Resource != "" {
+								<input type="hidden" name="resource" value={ d.Resource }/>
+							}
+							<input type="hidden" name="requested_scope" value={ d.RequestedScope }/>
+							<fieldset class="mcp-scope-group">
+								<legend>Access level</legend>
+								<label class="mcp-scope-opt">
+									<input type="radio" name="scope" value="read" checked?={ !d.CanWrite }/>
+									<span>
+										<strong>Read-only</strong>
+										<small>Read goals, points, sticky notes, folders, docs, and search.</small>
+									</span>
+								</label>
+								if d.CanWrite {
+									<label class="mcp-scope-opt">
+										<input type="radio" name="scope" value="write" checked/>
+										<span>
+											<strong>Read &amp; write</strong>
+											<small>Also create, edit, complete, move, and delete goals, notes, docs, and folders.</small>
+										</span>
+									</label>
+								}
+							</fieldset>
+							<button type="submit" name="decision" value="allow" class="btn-primary auth-submit">Allow access</button>
+							<button type="submit" name="decision" value="deny" class="btn-secondary auth-submit">Deny</button>
+						</form>
+					}
+				</div>
+			</main>
+		</body>
+	</html>
+}
+
+// PATCreatedPage displays a freshly minted Personal Access Token exactly once.
+templ PATCreatedPage(d PATCreatedData) {
+	<!DOCTYPE html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			@viewport()
+			<title>Personal access token · Goaler</title>
+			<meta name="robots" content="noindex, nofollow"/>
+			@appIcons("#ffffff")
+			<link rel="stylesheet" href="/static/app.css"/>
+		</head>
+		<body class="auth-body">
+			<main class="auth-wrap">
+				<div class="auth-card">
+					<a class="auth-head" href="/settings#mcp">
+						<img src="/static/icon.svg" alt="" width="36" height="36"/>
+						<span>Goaler</span>
+					</a>
+					<h1>Token created</h1>
+					<p class="auth-notice">
+						Copy <strong>{ d.Name }</strong> ({ d.Scope }) now. It won't be shown again.
+					</p>
+					<code class="recovery-key" id="pat-token" translate="no">{ d.Token }</code>
+					<div class="recovery-tools">
+						<button type="button" class="btn-secondary btn-sm" data-copy-target="pat-token">Copy token</button>
+					</div>
+					<p class="settings-hint">
+						Use as <code>Authorization: Bearer &lt;token&gt;</code> against <code>{ d.MCPURL }</code>.
+					</p>
+					<div class="auth-form" style="margin-top: 16px;">
+						<a href="/settings#mcp" class="btn-primary auth-submit">Done</a>
+					</div>
+				</div>
+			</main>
+			<script src="/static/recovery.js"></script>
+		</body>
+	</html>
+}

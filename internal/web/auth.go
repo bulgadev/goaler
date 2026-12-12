@@ -89,7 +89,11 @@ func (h *handler) gate(next http.Handler) http.Handler {
 				w.WriteHeader(http.StatusUnauthorized)
 				return
 			}
-			http.Redirect(w, r, "/login", http.StatusSeeOther)
+			target := "/login"
+			if p == "/oauth/authorize" && r.Method == http.MethodGet {
+				target = "/login?next=" + url.QueryEscape(r.URL.RequestURI())
+			}
+			http.Redirect(w, r, target, http.StatusSeeOther)
 			return
 		}
 
@@ -164,13 +168,15 @@ func (h *handler) clearPINCookie(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) loginPage(w http.ResponseWriter, r *http.Request) {
+	next := localRedirect(r.URL.Query().Get("next"))
 	if currentUser(r) != nil {
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		http.Redirect(w, r, next, http.StatusSeeOther)
 		return
 	}
 	render(w, r, views.AuthPage(views.AuthPageData{
 		Mode:        "login",
 		AllowSignup: h.allowSignup,
+		Next:        next,
 		Desktop:     isDesktopRequest(r),
 		ServerURL:   desktopServerURL(r),
 	}))
@@ -180,11 +186,13 @@ func (h *handler) loginSubmit(w http.ResponseWriter, r *http.Request) {
 	username := strings.TrimSpace(r.FormValue("username"))
 	password := r.FormValue("password")
 	tz := strings.TrimSpace(r.FormValue("timezone"))
+	next := localRedirect(r.FormValue("next"))
 	page := func(msg string) templ.Component {
 		return views.AuthPage(views.AuthPageData{
 			Mode:        "login",
 			AllowSignup: h.allowSignup,
 			Username:    username,
+			Next:        next,
 			Error:       msg,
 			Desktop:     isDesktopRequest(r),
 			ServerURL:   desktopServerURL(r),
@@ -221,10 +229,10 @@ func (h *handler) loginSubmit(w http.ResponseWriter, r *http.Request) {
 	if un.RecoveryKey != "" {
 		// A legacy account was just encrypted: this is the only time its
 		// recovery key exists in readable form.
-		h.renderRecoveryKey(w, r, views.RecoveryKeyData{Key: un.RecoveryKey, KeyID: un.RecoveryKeyID, Reason: "upgrade", Next: "/"})
+		h.renderRecoveryKey(w, r, views.RecoveryKeyData{Key: un.RecoveryKey, KeyID: un.RecoveryKeyID, Reason: "upgrade", Next: next})
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, next, http.StatusSeeOther)
 }
 
 // startLoginSession replaces any session the request came with by a fresh

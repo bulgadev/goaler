@@ -321,6 +321,9 @@ func (s *Store) ChangeCredentials(c CredentialChange) error {
 	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id=?`, c.UserID); err != nil {
 		return fmt.Errorf("revoke sessions: %w", err)
 	}
+	if err := deleteUserMCPTx(tx, c.UserID); err != nil {
+		return fmt.Errorf("revoke mcp credentials: %w", err)
+	}
 	if err := c.Session.insert(tx, c.UserID, s.now()); err != nil {
 		return err
 	}
@@ -470,13 +473,26 @@ func (s *Store) DeleteSession(sessionID string) error {
 }
 
 func (s *Store) DeleteUserSessions(userID int64) error {
-	_, err := s.db.Exec(`DELETE FROM sessions WHERE user_id=?`, userID)
-	return err
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM sessions WHERE user_id=?`, userID); err != nil {
+		return err
+	}
+	if err := deleteUserMCPTx(tx, userID); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) PruneExpiredSessions() error {
-	_, err := s.db.Exec(`DELETE FROM sessions WHERE expires_at<=?`, s.now().Unix())
-	return err
+	now := s.now().Unix()
+	if _, err := s.db.Exec(`DELETE FROM sessions WHERE expires_at<=?`, now); err != nil {
+		return err
+	}
+	return s.PruneExpiredMCP()
 }
 
 // ClaimLegacyData assigns rows from a pre-multiuser database (user_id=0) to

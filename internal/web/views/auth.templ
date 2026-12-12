@@ -83,6 +83,9 @@ templ AuthPage(d AuthPageData) {
 						}
 						<form method="post" action="/login" class="auth-form">
 							<input type="hidden" name="timezone" id="tz-input" value=""/>
+							if d.Next != "" && d.Next != "/" {
+								<input type="hidden" name="next" value={ d.Next }/>
+							}
 							<label class="field">
 								<span>Username</span>
 								<input type="text" name="username" value={ d.Username } required autofocus autocomplete="username"/>

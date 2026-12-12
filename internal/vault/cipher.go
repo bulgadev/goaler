@@ -40,6 +40,12 @@ func SessionWrapAAD(userID int64, sessionID string) string {
 	return "goaler:v1:dek:sess:user:" + strconv.FormatInt(userID, 10) + ":" + sessionID
 }
 
+// TokenWrapAAD binds a domain-scoped token's wrapped DEK (OAuth code, access
+// token, refresh token, or personal access token) to its domain, user and id.
+func TokenWrapAAD(domain TokenDomain, userID int64, tokenID string) string {
+	return "goaler:v1:dek:" + string(domain) + ":user:" + strconv.FormatInt(userID, 10) + ":" + tokenID
+}
+
 // Seal encrypts plaintext under key with XChaCha20-Poly1305 and a fresh
 // random 192-bit nonce, returning
 //

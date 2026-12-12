@@ -34,6 +34,7 @@ type AuthPageData struct {
 	AllowSignup bool
 	Username    string
 	Email       string
+	Next        string
 	Error       string
 	Desktop     bool
 	ServerURL   string
@@ -65,12 +66,55 @@ func (d RecoveryKeyData) message() string {
 }
 
 type SettingsData struct {
-	User      *store.User
-	Passcode  bool
-	Notice    string
-	Error     string
-	Desktop   bool
-	ServerURL string
+	User         *store.User
+	Passcode     bool
+	Notice       string
+	Error        string
+	Desktop      bool
+	ServerURL    string
+	MCPAvailable bool
+	MCPEnabled   bool
+	MCPURL       string
+	MCPGrants    []*store.OAuthGrant
+	MCPPATS      []*store.MCPPAT
+}
+
+type OAuthConsentData struct {
+	Username       string
+	ClientID       string
+	ClientName     string
+	RedirectURI    string
+	RedirectOrigin string
+	CodeChallenge  string
+	State          string
+	Resource       string
+	RequestedScope string
+	CanWrite       bool
+	MCPDisabled    bool
+	Error          string
+}
+
+type PATCreatedData struct {
+	Name   string
+	Scope  string
+	Token  string
+	MCPURL string
+}
+
+func scopeLabel(scope string) string {
+	for _, s := range []string{"write"} {
+		if scope == s || scope == "read write" {
+			return "Read & write"
+		}
+	}
+	return "Read-only"
+}
+
+func formatDate(t interface{ IsZero() bool; Format(string) string }) string {
+	if t.IsZero() {
+		return "Never"
+	}
+	return t.Format("Jan 2, 2006")
 }
 
 var commonTimezones = []string{

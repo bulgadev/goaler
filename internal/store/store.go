@@ -119,6 +119,63 @@ CREATE TABLE IF NOT EXISTS settings (
 	value   TEXT    NOT NULL,
 	PRIMARY KEY (user_id, key)
 );
+CREATE TABLE IF NOT EXISTS oauth_clients (
+	client_id     TEXT    PRIMARY KEY,
+	client_name   TEXT    NOT NULL,
+	redirect_uris TEXT    NOT NULL,
+	created_at    INTEGER NOT NULL,
+	last_used_at  INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oauth_grants (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	client_id    TEXT    NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+	client_name  TEXT    NOT NULL,
+	scope        TEXT    NOT NULL,
+	created_at   INTEGER NOT NULL,
+	last_used_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_grants_user ON oauth_grants(user_id);
+CREATE TABLE IF NOT EXISTS oauth_codes (
+	code_id        TEXT    PRIMARY KEY,
+	user_id        INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	client_id      TEXT    NOT NULL REFERENCES oauth_clients(client_id) ON DELETE CASCADE,
+	client_name    TEXT    NOT NULL,
+	redirect_uri   TEXT    NOT NULL,
+	code_challenge TEXT    NOT NULL,
+	resource       TEXT    NOT NULL DEFAULT '',
+	scope          TEXT    NOT NULL,
+	wrapped_dek    TEXT    NOT NULL,
+	expires_at     INTEGER NOT NULL,
+	created_at     INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_codes_expires ON oauth_codes(expires_at);
+CREATE TABLE IF NOT EXISTS oauth_tokens (
+	token_id    TEXT    PRIMARY KEY,
+	grant_id    INTEGER NOT NULL REFERENCES oauth_grants(id) ON DELETE CASCADE,
+	user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	kind        TEXT    NOT NULL CHECK (kind IN ('access','refresh')),
+	scope       TEXT    NOT NULL,
+	wrapped_dek TEXT    NOT NULL,
+	used_at     INTEGER NOT NULL DEFAULT 0,
+	expires_at  INTEGER NOT NULL,
+	created_at  INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_oauth_tokens_grant ON oauth_tokens(grant_id);
+CREATE INDEX IF NOT EXISTS idx_oauth_tokens_user ON oauth_tokens(user_id);
+CREATE INDEX IF NOT EXISTS idx_oauth_tokens_expires ON oauth_tokens(expires_at);
+CREATE TABLE IF NOT EXISTS mcp_pats (
+	id           INTEGER PRIMARY KEY AUTOINCREMENT,
+	token_id     TEXT    NOT NULL UNIQUE,
+	user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	name         TEXT    NOT NULL,
+	scope        TEXT    NOT NULL,
+	wrapped_dek  TEXT    NOT NULL,
+	expires_at   INTEGER NOT NULL DEFAULT 0,
+	created_at   INTEGER NOT NULL,
+	last_used_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_mcp_pats_user ON mcp_pats(user_id);
 `
 
 // Open opens (creating if needed) the SQLite database at path.

@@ -107,6 +107,9 @@ templ SettingsPage(d SettingsData) {
 						</div>
 					</form>
 				</section>
+				if d.MCPAvailable {
+					@mcpSettingsSection(d)
+				}
 				if d.Desktop {
 					<section class="settings-sec">
 						<div class="group">

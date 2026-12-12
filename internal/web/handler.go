@@ -17,6 +17,7 @@ import (
 	"github.com/a-h/templ"
 
 	"goaler/internal/auth"
+	"goaler/internal/mcp"
 	"goaler/internal/store"
 	"goaler/internal/vault"
 	"goaler/internal/web/views"
@@ -46,7 +47,9 @@ const (
 type handler struct {
 	s           *store.Store
 	auth        *auth.Service
+	mcp         *mcp.Service
 	allowSignup bool
+	enableMCP   bool
 	publicURL   string
 	githubURL   string
 	trustProxy  bool
@@ -86,16 +89,32 @@ func WithTrustProxy(trust bool) Option {
 	return func(h *handler) { h.trustProxy = trust }
 }
 
+// WithEnableMCP controls whether the opt-in remote MCP and OAuth 2.1 endpoints
+// are mounted on the server. Even when enabled, individual user accounts start
+// with MCP off until turned on in Settings.
+func WithEnableMCP(enable bool) Option {
+	return func(h *handler) { h.enableMCP = enable }
+}
+
 func NewHandler(s *store.Store, opts ...Option) http.Handler {
 	h := &handler{
 		s:           s,
 		auth:        auth.New(s),
 		allowSignup: true,
+		enableMCP:   true,
 		githubURL:   "https://github.com/bulgadev/goaler",
 		idem:        newIdemCache(),
 	}
 	for _, o := range opts {
 		o(h)
+	}
+	if h.enableMCP {
+		h.mcp = mcp.New(
+			s,
+			mcp.WithPublicURL(h.publicURL),
+			mcp.WithTrustProxy(h.trustProxy),
+			mcp.WithClientIP(h.clientIP),
+		)
 	}
 	mux := http.NewServeMux()
 
@@ -126,11 +145,27 @@ func NewHandler(s *store.Store, opts ...Option) http.Handler {
 
 	h.routesDocs(mux)
 	h.routesSettings(mux)
+	if h.enableMCP {
+		h.routesMCP(mux)
+	}
 
 	// The app API authenticates with Bearer tokens only (no cookies), so it
 	// sits beside the cookie/passcode gate rather than behind it.
 	root := http.NewServeMux()
 	root.Handle(apiPrefix+"/", h.api())
+	if h.enableMCP {
+		h.mcp.MountPublic(root)
+	} else {
+		for _, pat := range []string{
+			"/mcp",
+			"/.well-known/oauth-protected-resource",
+			"/.well-known/oauth-protected-resource/mcp",
+			"/.well-known/oauth-authorization-server",
+			"/oauth/",
+		} {
+			root.HandleFunc(pat, http.NotFound)
+		}
+	}
 	// Security headers -> body limit -> cross-origin check -> auth & PIN gate.
 	root.Handle("/", http.NewCrossOriginProtection().Handler(h.gate(mux)))
 	return h.securityHeaders(h.limitBody(root))

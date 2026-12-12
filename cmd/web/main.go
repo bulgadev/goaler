@@ -57,6 +57,7 @@ func main() {
 	addr := flag.String("addr", envString("GOALER_ADDR", ":8080"), "listen address")
 	dbPath := flag.String("db", envString("GOALER_DB", "goaler.db"), "SQLite database path")
 	allowSignup := flag.Bool("allow-signup", envBool("GOALER_ALLOW_SIGNUP", true), "allow new user sign-ups")
+	enableMCP := flag.Bool("enable-mcp", envBool("GOALER_ENABLE_MCP", true), "expose opt-in remote MCP and OAuth 2.1 endpoints (still off per user until enabled in Settings)")
 	publicURL := flag.String("public-url", envString("GOALER_PUBLIC_URL", ""), "canonical public URL (e.g. https://goaler.bulgaaw.com)")
 	githubURL := flag.String("github-url", envString("GOALER_GITHUB_URL", "https://github.com/bulgadev/goaler"), "GitHub repository URL")
 	trustProxy := flag.Bool("trust-proxy", envBool("GOALER_TRUST_PROXY", false), "behind a reverse proxy: trust X-Forwarded-Proto and the rightmost X-Forwarded-For hop (CF-Connecting-IP if no X-Forwarded-For)")
@@ -160,6 +161,7 @@ func main() {
 	h := web.NewHandler(
 		s,
 		web.WithAllowSignup(*allowSignup),
+		web.WithEnableMCP(*enableMCP),
 		web.WithPublicURL(*publicURL),
 		web.WithGitHubURL(*githubURL),
 		web.WithTrustProxy(*trustProxy),
@@ -174,7 +176,7 @@ func main() {
 		IdleTimeout:       60 * time.Second,
 	}
 
-	log.Printf("goaler listening on %s (db: %s, allow-signup: %v)", *addr, *dbPath, *allowSignup)
+	log.Printf("goaler listening on %s (db: %s, allow-signup: %v, enable-mcp: %v)", *addr, *dbPath, *allowSignup, *enableMCP)
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- srv.ListenAndServe() }()
 

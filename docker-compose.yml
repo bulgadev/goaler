@@ -9,6 +9,7 @@ services:
       GOALER_ADDR: ":8080"
       GOALER_DB: "/data/goaler.db"
       GOALER_ALLOW_SIGNUP: "true"
+      GOALER_ENABLE_MCP: "true"
       GOALER_TRUST_PROXY: "true"
       # Set your public URL for canonical links, sitemap.xml, and Secure cookies:
       # GOALER_PUBLIC_URL: "https://goaler.example.com"
