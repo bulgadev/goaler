@@ -4,4 +4,3 @@
 *.db-shm
 *.db-wal
 desktop/build/bin
-desktop/frontend

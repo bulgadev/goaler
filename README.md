@@ -1,6 +1,6 @@
 # Goaler
 
-Self-hosted goals with points, Keep-style sticky notes, and a folder-based rich-text note editor. Built in Go with templ, htmx, and SQLite. Ships with a web server and a Wails desktop client that syncs with any Goaler server.
+Self-hosted goals with points, Keep-style sticky notes, and a folder-based rich-text note editor. Built in Go with templ, htmx, and SQLite. Ships with a web server and a native desktop client (Go + Gio) that syncs with any Goaler server.
 
 ## Run with Docker
 
@@ -30,11 +30,11 @@ Requires Go 1.26 or newer. `templ` is pinned in `go.mod` and runs via `go tool t
 ```sh
 make web            # http://localhost:8080, data in ./goaler.db
 make test           # go tool templ generate, go vet, go test
-make desktop-build  # -> desktop/build/bin/goaler
-make desktop-dev    # wails dev mode
+make desktop         # run the desktop client
+make desktop-build   # -> desktop/build/bin/goaler
 ```
 
-Building the desktop client also requires `go install github.com/wailsapp/wails/v2/cmd/wails@latest` and `webkit2gtk-4.1` on Linux.
+The desktop client needs cgo and, on Linux, the Wayland, X11, EGL and xkbcommon development headers (Arch: `wayland libx11 libxkbcommon-x11 libxcursor libxfixes mesa`; Debian/Ubuntu: `libwayland-dev libx11-dev libx11-xcb-dev libxkbcommon-x11-dev libxcursor-dev libxfixes-dev libegl1-mesa-dev libgles2-mesa-dev`). It builds with `-tags novulkan`, so the Vulkan headers are optional.
 
 ## Configuration
 
@@ -108,7 +108,15 @@ Each completion records its own point snapshot, so editing a goal's point value 
 
 ### Desktop client
 
-`desktop/` is a thin Wails client that connects to a Goaler server (default `https://goaler.bulgaaw.com`, or any self-hosted server URL via Settings or `GOALER_SERVER`). It stores the server URL and login session token in `~/.config/goaler/client.json` (`0600`), keeps any 4-digit passcode unlock strictly in memory, and uses the native OS Save dialog when exporting Markdown.
+`desktop/` is a native client drawn on the GPU with [Gio](https://gioui.org) (no web view). Like the Android app it talks to `/api/v1`, against `https://goaler.bulgaaw.com` by default or any self-hosted server (Settings, or `GOALER_SERVER` while signed out). It has the web app's screens: goals and sticky notes, the notes workspace with folders and a rich-text editor, settings, the passcode lock and the recovery key flow.
+
+- Note edits save 800 ms after typing stops, over the version they were based on. If the note changed elsewhere, it asks which copy to keep; if it was deleted elsewhere, it offers to keep the text as a new note.
+- Every save first writes a draft, removed once the server has the text, so edits survive crashes and lost connections. Drafts are sent when the app is next online. Goals and sticky notes still need a connection to change.
+- Files (Linux paths): `~/.config/goaler/settings.json` (`0600`: server, session token, passcode verifier, window size, zoom), drafts in `~/.local/share/goaler`, cached server data in `~/.cache/goaler` (safe to delete). `GOALER_DESKTOP_HOME` puts all three under one directory.
+- The passcode is checked by the server, or offline against a salted PBKDF2 verifier in `settings.json`; the unlocked state lives in memory only, so closing the window locks it again.
+- Ctrl+= / Ctrl+- / Ctrl+0 zoom (default from `GOALER_SCALE` or the desktop's text scaling factor), Ctrl+L locks. In the editor: Ctrl+B/I/U, Ctrl+K link, Ctrl+Z / Ctrl+Shift+Z, Ctrl+Shift+V pastes plain text, Ctrl+click opens a link, Markdown shortcuts (`# `, `- `, `1. `, `> `, ```` ``` ````, `---`).
+- Markdown copy and export are generated on the device from what is on screen; export uses the desktop's Save dialog (xdg portal).
+- Upgrading from the old web-view client keeps the server URL, but needs one new sign-in: its session was a browser cookie, which the API does not accept.
 
 ### Phones
 
@@ -148,7 +156,8 @@ Upgrading from a pre-encryption version signs everyone out once. On first start 
 - Single-file SQLite storage (`SetMaxOpenConns(1)` in WAL mode). Fine for personal use and small instances, not meant for horizontal multi-node scaling.
 - No SMTP integration or password reset by email. A forgotten password needs the recovery key; losing both the password and the recovery key means the account's data cannot be recovered, by the user or the server operator.
 - Not end-to-end encrypted; see [SECURITY.md](SECURITY.md) for what is and is not protected.
-- No offline write queue in the desktop client; it requires network access to the configured Goaler server. The Android app saves note drafts offline, but goals and sticky notes still need a connection to change.
+- The desktop and Android apps save note drafts offline, but goals and sticky notes still need a connection to change.
+- The desktop client has no drag and drop in the notes tree (use right-click, Move to) and no spell checking.
 
 ## License
 
