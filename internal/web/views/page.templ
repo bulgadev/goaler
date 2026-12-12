@@ -9,10 +9,10 @@ templ head(title string) {
 		<title>{ title }</title>
 		<meta name="robots" content="noindex, nofollow"/>
 		@appIcons("#ffffff")
-		<link rel="stylesheet" href="/static/app.css"/>
+		<link rel="stylesheet" href={ assetURL("app.css") }/>
 		<meta name="htmx-config" content='{"historyCacheSize":0,"refreshOnHistoryMiss":true,"allowEval":false}'/>
-		<script src="/static/htmx.min.js"></script>
-		<script src="/static/viewport.js" defer></script>
+		<script src={ assetURL("htmx.min.js") }></script>
+		<script src={ assetURL("viewport.js") } defer></script>
 	</head>
 }
 
@@ -63,6 +63,15 @@ templ topBar(active string, p store.Points) {
 					aria-current="page"
 				}
 			>Notes</a>
+			if CalendarOn(ctx) {
+				<a
+					class={ "tab", templ.KV("active", active == "calendar") }
+					href="/calendar"
+					if active == "calendar" {
+						aria-current="page"
+					}
+				>Calendar</a>
+			}
 		</nav>
 		<div class="bar-right">
 			@Points(p, false)
@@ -100,7 +109,7 @@ templ Page(p store.Points, goals []*store.Goal, notes []*store.Note) {
 				</button>
 			</div>
 			<dialog id="modal"></dialog>
-			<script src="/static/app.js"></script>
+			<script src={ assetURL("app.js") }></script>
 		</body>
 	</html>
 }

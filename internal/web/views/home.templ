@@ -22,7 +22,7 @@ templ HomePage(d HomeData) {
 			<meta name="twitter:title" content="Goaler - Goals, notes, and docs in one place"/>
 			<meta name="twitter:description" content="Goals that pay out points, quick colored notes, and long-form docs with folders and Markdown export."/>
 			@appIcons("#fbbc04")
-			<link rel="stylesheet" href="/static/app.css"/>
+			<link rel="stylesheet" href={ assetURL("app.css") }/>
 			@templ.Raw(homeJSONLD(d))
 		</head>
 		<body class="home-body">

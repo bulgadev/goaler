@@ -15,7 +15,7 @@ templ AuthPage(d AuthPageData) {
 			}
 			<meta name="robots" content="noindex, nofollow"/>
 			@appIcons("#ffffff")
-			<link rel="stylesheet" href="/static/app.css"/>
+			<link rel="stylesheet" href={ assetURL("app.css") }/>
 		</head>
 		<body class="auth-body">
 			<main class="auth-wrap">
@@ -109,7 +109,7 @@ templ AuthPage(d AuthPageData) {
 					}
 				</div>
 			</main>
-			<script src="/static/auth.js"></script>
+			<script src={ assetURL("auth.js") }></script>
 		</body>
 	</html>
 }
@@ -125,7 +125,7 @@ templ RecoveryKeyPage(d RecoveryKeyData) {
 			<title>Recovery key · Goaler</title>
 			<meta name="robots" content="noindex, nofollow"/>
 			@appIcons("#ffffff")
-			<link rel="stylesheet" href="/static/app.css"/>
+			<link rel="stylesheet" href={ assetURL("app.css") }/>
 		</head>
 		<body class="auth-body">
 			<main class="auth-wrap">
@@ -151,7 +151,7 @@ templ RecoveryKeyPage(d RecoveryKeyData) {
 					</form>
 				</div>
 			</main>
-			<script src="/static/recovery.js"></script>
+			<script src={ assetURL("recovery.js") }></script>
 		</body>
 	</html>
 }

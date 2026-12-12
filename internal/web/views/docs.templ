@@ -16,7 +16,7 @@ templ DocsPage(p store.Points, roots []*store.FolderNode, rootDocs []*store.Doc,
 			@topBar("docs", p)
 			@recoveryBanner()
 			@DocsWorkspace(roots, rootDocs, folders, active, false, showDoc)
-			<script src="/static/docs.js"></script>
+			<script src={ assetURL("docs.js") }></script>
 		</body>
 	</html>
 }

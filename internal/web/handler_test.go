@@ -401,8 +401,8 @@ func TestSecurityAndCacheHeaders(t *testing.T) {
 	if rec.Header().Get("Content-Security-Policy") == "" || strings.Contains(rec.Body.String(), "<script>") {
 		t.Error("login page must have a CSP and no inline scripts")
 	}
-	if !strings.Contains(rec.Body.String(), `src="/static/auth.js"`) {
-		t.Error("login page should load /static/auth.js")
+	if !strings.Contains(rec.Body.String(), `src="/static/auth.js?v=`) {
+		t.Error("login page should load versioned /static/auth.js")
 	}
 }
 

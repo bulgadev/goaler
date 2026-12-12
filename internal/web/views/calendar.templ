@@ -1,0 +1,221 @@
+package views
+
+import "goaler/internal/store"
+
+templ CalendarPage(d CalendarData) {
+	<!DOCTYPE html>
+	<html lang="en">
+		@head("Calendar · Goaler")
+		<body class="cal-page">
+			@topBar("calendar", d.Points)
+			@recoveryBanner()
+			<main class="cal-main">
+				@CalendarView(d)
+			</main>
+			<a class="corner-btn" href="/settings" aria-label="Settings" title="Settings">
+				@icon("gear")
+			</a>
+			<dialog id="modal"></dialog>
+			<script src="/static/app.js"></script>
+		</body>
+	</html>
+}
+
+// CalendarView is everything that changes when the selected day does. htmx
+// swaps it whole (hx-target="#cal"); hx-swap and hx-replace-url are spelled
+// out on every trigger because htmx inherits them from parent elements.
+templ CalendarView(d CalendarData) {
+	<div id="cal" class="cal">
+		<section class="cal-month" aria-label={ monthTitle(d.Month) }>
+			<header class="cal-head">
+				<h1 class="cal-title">{ monthTitle(d.Month) }</h1>
+				if !d.Selected.Equal(d.Today) {
+					<button class="text-btn cal-today" hx-get={ calURL(d.Today) } hx-target="#cal" hx-swap="outerHTML" hx-replace-url="true">Today</button>
+				}
+				<button class="icon-btn" aria-label="Previous month" title="Previous month" hx-get={ calURL(d.shiftMonth(-1)) } hx-target="#cal" hx-swap="outerHTML" hx-replace-url="true">
+					@icon("chevron-left")
+				</button>
+				<button class="icon-btn" aria-label="Next month" title="Next month" hx-get={ calURL(d.shiftMonth(1)) } hx-target="#cal" hx-swap="outerHTML" hx-replace-url="true">
+					@icon("chevron")
+				</button>
+			</header>
+			<div class="cal-wd" aria-hidden="true">
+				for _, wd := range weekdays {
+					<span data-short={ wd.Short }>{ wd.Long }</span>
+				}
+			</div>
+			<div class="cal-days">
+				for _, week := range d.Weeks {
+					for _, c := range week {
+						@calDay(d, c)
+					}
+				}
+			</div>
+		</section>
+		@daySide(d)
+		<div class="fab-wrap">
+			<button class="fab" aria-label="New event" title="New event" hx-get={ newEventURL(d.Selected) } hx-target="#modal" hx-swap="innerHTML">
+				@icon("plus")
+			</button>
+		</div>
+	</div>
+}
+
+// calDay is one cell. Tapping a day selects it; tapping the selected day
+// again starts a new event on it.
+templ calDay(d CalendarData, c CalDay) {
+	<div
+		class={ "cal-day", templ.KV("out", !d.inMonth(c.Date)), templ.KV("today", c.Date.Equal(d.Today)), templ.KV("sel", c.Date.Equal(d.Selected)) }
+		if c.Date.Equal(d.Selected) {
+			hx-get={ newEventURL(c.Date) }
+			hx-target="#modal"
+			hx-swap="innerHTML"
+		} else {
+			hx-get={ calURL(c.Date) }
+			hx-target="#cal"
+			hx-swap="outerHTML"
+			hx-replace-url="true"
+		}
+	>
+		<button
+			class="cal-num"
+			aria-label={ dayLabel(c.Date) }
+			aria-pressed={ boolStr(c.Date.Equal(d.Selected)) }
+			if c.Date.Equal(d.Today) {
+				aria-current="date"
+			}
+		>{ itoa(c.Date.Day()) }</button>
+		if len(c.Events) > 0 {
+			<div class="cal-evs">
+				for _, e := range c.Events {
+					<button class={ "ev", eventColor(e) } hx-get={ eventURL(e, "/edit?at="+dayParam(d.Selected)) } hx-target="#modal" hx-swap="innerHTML" hx-replace-url="false" hx-trigger="click consume">
+						if e.Time != "" {
+							<span class="ev-time">{ e.Time }</span>
+						}
+						{ e.Title }
+					</button>
+				}
+				if c.More > 0 {
+					<span class="ev-more">+{ itoa(c.More) }</span>
+				}
+			</div>
+		}
+	</div>
+}
+
+// daySide is the selected day: its events, then the goals done on it.
+templ daySide(d CalendarData) {
+	<aside class="cal-side" aria-label={ dayLabel(d.Selected) }>
+		<header class="day-head">
+			<div>
+				<span class="day-wd">{ d.Selected.Format("Monday") }</span>
+				<h2 class="day-date">{ dayTitle(d.Selected, d.Today) }</h2>
+			</div>
+			if d.points() > 0 {
+				<span class="day-pts" title="Points">
+					@icon("star")
+					<span>+{ itoa(d.points()) }</span>
+				</span>
+			}
+		</header>
+		if len(d.DayEvents) > 0 {
+			<ul class="day-list">
+				for _, e := range d.DayEvents {
+					<li>
+						<button class={ "day-ev", eventColor(e) } hx-get={ eventURL(e, "/edit?at="+dayParam(d.Selected)) } hx-target="#modal" hx-swap="innerHTML">
+							<span class="day-ev-dot"></span>
+							<span class="day-ev-title">{ e.Title }</span>
+							if e.Time != "" {
+								<span class="day-ev-time">{ e.Time }</span>
+							}
+						</button>
+					</li>
+				}
+			</ul>
+		}
+		if len(d.Done) > 0 {
+			<ul class="day-list day-done">
+				for _, g := range d.Done {
+					<li>
+						<span class="day-tick">
+							@icon("check")
+						</span>
+						<span class="day-done-title">{ g.Title }</span>
+						if g.Count > 1 {
+							<span class="meta count">×{ itoa(g.Count) }</span>
+						}
+						<span class="meta pts">+{ itoa(g.Points) }</span>
+					</li>
+				}
+			</ul>
+		}
+	</aside>
+}
+
+// EventDialog is the create (e == nil) / edit popup. at is the selected day
+// the calendar returns to after an edit or delete.
+templ EventDialog(e *store.Event, day, at string) {
+	<form
+		class="sheet event-sheet"
+		if e == nil {
+			hx-post="/calendar/events"
+		} else {
+			hx-put={ eventURL(e, "") }
+		}
+		hx-target="#cal"
+		hx-swap="outerHTML"
+	>
+		<input type="hidden" name="at" value={ at }/>
+		<input
+			class="sheet-title"
+			name="title"
+			placeholder="Event"
+			required
+			autofocus
+			autocomplete="off"
+			maxlength="500"
+			if e != nil {
+				value={ e.Title }
+			}
+		/>
+		<div class="ev-when">
+			<input class="when-field" type="date" name="day" required aria-label="Date" value={ day }/>
+			<input class="when-field" type="time" name="time" aria-label="Time" value={ eventTime(e) }/>
+		</div>
+		<div class="chips ev-repeat" role="radiogroup" aria-label="Repeats">
+			for _, r := range store.Repeats {
+				<label class="chip">
+					<input
+						type="radio"
+						name="repeat"
+						value={ string(r) }
+						checked?={ (e == nil && r == store.RepeatNone) || (e != nil && e.Repeat == r) }
+					/>
+					{ r.Label() }
+				</label>
+			}
+		</div>
+		<div class="sheet-bar">
+			<div class="swatches" role="radiogroup" aria-label="Color">
+				for _, c := range store.NoteColors {
+					<label class={ "swatch", "c-" + c } title={ c }>
+						<input
+							type="radio"
+							name="color"
+							value={ c }
+							aria-label={ c }
+							checked?={ (e == nil && c == "default") || (e != nil && e.Color == c) }
+						/>
+					</label>
+				}
+			</div>
+			<span class="grow"></span>
+			if e != nil {
+				<button type="button" class="icon-btn" aria-label="Delete" title="Delete" hx-delete={ eventURL(e, "?at="+at) } hx-target="#cal" hx-swap="outerHTML">
+					@icon("trash")
+				</button>
+			}
+			<button type="submit" class="text-btn">Save</button>
+		</div>
+	</form>
+}

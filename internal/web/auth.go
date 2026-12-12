@@ -61,6 +61,11 @@ func (h *handler) gate(next http.Handler) http.Handler {
 				} else if pending != "" {
 					r = r.WithContext(views.WithRecoveryPending(r.Context(), true))
 				}
+				if on, err := h.s.CalendarEnabled(u.ID); err != nil {
+					log.Printf("calendar setting: %v", err)
+				} else if on {
+					r = r.WithContext(views.WithCalendar(r.Context(), true))
+				}
 			case !errors.Is(err, store.ErrNotFound):
 				log.Printf("session lookup: %v", err)
 			}

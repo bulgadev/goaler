@@ -88,6 +88,7 @@ func (h *handler) renderSettings(w http.ResponseWriter, r *http.Request, u *stor
 		Desktop:      isDesktopRequest(r),
 		ServerURL:    desktopServerURL(r),
 		MCPAvailable: h.enableMCP,
+		Calendar:     views.CalendarOn(r.Context()),
 	}
 	if h.enableMCP {
 		d.MCPURL = h.mcp.MCPURL(r)

@@ -77,6 +77,7 @@ type SettingsData struct {
 	MCPURL       string
 	MCPGrants    []*store.OAuthGrant
 	MCPPATS      []*store.MCPPAT
+	Calendar     bool
 }
 
 type OAuthConsentData struct {
@@ -175,4 +176,18 @@ func homeJSONLD(d HomeData) string {
 	}
 	b, _ := json.Marshal(obj)
 	return `<script type="application/ld+json">` + string(b) + `</script>`
+}
+
+const calendarKey ctxKey = recoveryPendingKey + 1
+
+// WithCalendar records whether the signed-in user turned the calendar on, so
+// the top bar can show its tab.
+func WithCalendar(ctx context.Context, on bool) context.Context {
+	return context.WithValue(ctx, calendarKey, on)
+}
+
+// CalendarOn reports what WithCalendar recorded for the request.
+func CalendarOn(ctx context.Context) bool {
+	v, _ := ctx.Value(calendarKey).(bool)
+	return v
 }

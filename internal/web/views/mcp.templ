@@ -108,7 +108,7 @@ templ mcpSettingsSection(d SettingsData) {
 		</div>
 	</section>
 	if d.MCPEnabled {
-		<script src="/static/recovery.js"></script>
+		<script src={ assetURL("recovery.js") }></script>
 	}
 }
 
@@ -123,7 +123,7 @@ templ OAuthConsentPage(d OAuthConsentData) {
 			<title>Authorize connector · Goaler</title>
 			<meta name="robots" content="noindex, nofollow"/>
 			@appIcons("#ffffff")
-			<link rel="stylesheet" href="/static/app.css"/>
+			<link rel="stylesheet" href={ assetURL("app.css") }/>
 		</head>
 		<body class="auth-body">
 			<main class="auth-wrap">
@@ -202,7 +202,7 @@ templ PATCreatedPage(d PATCreatedData) {
 			<title>Personal access token · Goaler</title>
 			<meta name="robots" content="noindex, nofollow"/>
 			@appIcons("#ffffff")
-			<link rel="stylesheet" href="/static/app.css"/>
+			<link rel="stylesheet" href={ assetURL("app.css") }/>
 		</head>
 		<body class="auth-body">
 			<main class="auth-wrap">
@@ -227,7 +227,7 @@ templ PATCreatedPage(d PATCreatedData) {
 					</div>
 				</div>
 			</main>
-			<script src="/static/recovery.js"></script>
+			<script src={ assetURL("recovery.js") }></script>
 		</body>
 	</html>
 }

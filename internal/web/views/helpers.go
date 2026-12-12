@@ -1,11 +1,43 @@
 package views
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io/fs"
 	"strings"
 
 	"goaler/internal/store"
 )
+
+var staticHashes = map[string]string{}
+
+// RegisterStaticHashes computes short content hashes for embedded static files
+// so HTML links include ?v=<hash>, busting CDN and browser caches on deploy.
+func RegisterStaticHashes(fsys fs.FS) {
+	entries, err := fs.ReadDir(fsys, ".")
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		b, err := fs.ReadFile(fsys, e.Name())
+		if err != nil {
+			continue
+		}
+		sum := sha256.Sum256(b)
+		staticHashes[e.Name()] = hex.EncodeToString(sum[:4])
+	}
+}
+
+func assetURL(name string) string {
+	if h := staticHashes[name]; h != "" {
+		return "/static/" + name + "?v=" + h
+	}
+	return "/static/" + name
+}
 
 func goalURL(g *store.Goal, suffix string) string { return fmt.Sprintf("/goals/%d%s", g.ID, suffix) }
 func noteURL(n *store.Note, suffix string) string { return fmt.Sprintf("/notes/%d%s", n.ID, suffix) }

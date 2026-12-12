@@ -315,16 +315,16 @@ func TestOAuth21FlowRefreshReplayAndAllMCPTools(t *testing.T) {
 		t.Fatalf("expected conflict error on stale base_version, got err=%v res=%+v", err, staleRes)
 	}
 
-	// Search across decrypted goals, notes, folders, docs.
+	// Search across decrypted goals, notes, folders, docs (with highlighted snippet).
 	sr := call("search", map[string]any{"query": "apples"})
 	hits := sr["hits"].([]any)
-	if len(hits) != 1 || hits[0].(map[string]any)["type"] != "note" {
+	if len(hits) != 1 || hits[0].(map[string]any)["type"] != "note" || !strings.Contains(hits[0].(map[string]any)["snippet"].(string), "**Apples**") {
 		t.Fatalf("unexpected search hits: %+v", hits)
 	}
 
 	// Today overview & list_docs.
 	today := call("get_today", nil)
-	if len(today["goals"].([]any)) != 1 || len(today["notes"].([]any)) != 1 {
+	if len(today["goals"].([]any)) != 1 || len(today["pinned_notes"].([]any)) != 1 {
 		t.Fatalf("unexpected today output: %+v", today)
 	}
 	ld := call("list_docs", nil)

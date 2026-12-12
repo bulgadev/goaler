@@ -164,15 +164,15 @@ func (svc *Service) registerReadTools(s *sdkmcp.Server) {
 	type emptyIn struct{}
 
 	type todayOut struct {
-		Username string    `json:"username"`
-		Timezone string    `json:"timezone"`
-		Points   pointsOut `json:"points"`
-		Goals    []goalOut `json:"goals"`
-		Notes    []noteOut `json:"notes"`
+		Username    string    `json:"username"`
+		Timezone    string    `json:"timezone"`
+		Points      pointsOut `json:"points"`
+		Goals       []goalOut `json:"goals"`
+		PinnedNotes []noteOut `json:"pinned_notes"`
 	}
 	sdkmcp.AddTool(s, &sdkmcp.Tool{
 		Name:        "get_today",
-		Description: "Get today's Goaler overview: total and today's points, all goals with their completion status for the current period, and all sticky notes.",
+		Description: "Get today's Goaler overview: total and today's points, all goals with their completion status for the current period, and pinned sticky notes (use list_notes for all sticky notes).",
 		Annotations: annReadOnly,
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, _ emptyIn) (*sdkmcp.CallToolResult, todayOut, error) {
 		us, p, err := svc.userStore(ctx)
@@ -192,17 +192,19 @@ func (svc *Service) registerReadTools(s *sdkmcp.Server) {
 			return nil, todayOut{}, err
 		}
 		out := todayOut{
-			Username: p.User.Username,
-			Timezone: p.User.Timezone,
-			Points:   pointsOut{Total: pts.Total, Today: pts.Today},
-			Goals:    make([]goalOut, 0, len(goals)),
-			Notes:    make([]noteOut, 0, len(notes)),
+			Username:    p.User.Username,
+			Timezone:    p.User.Timezone,
+			Points:      pointsOut{Total: pts.Total, Today: pts.Today},
+			Goals:       make([]goalOut, 0, len(goals)),
+			PinnedNotes: []noteOut{},
 		}
 		for _, g := range goals {
 			out.Goals = append(out.Goals, toGoalOut(us, g))
 		}
 		for _, n := range notes {
-			out.Notes = append(out.Notes, toNoteOut(n))
+			if n.Pinned {
+				out.PinnedNotes = append(out.PinnedNotes, toNoteOut(n))
+			}
 		}
 		return nil, out, nil
 	})
@@ -352,7 +354,13 @@ func (svc *Service) registerReadTools(s *sdkmcp.Server) {
 		if notes, err := us.Notes(); err == nil {
 			for _, n := range notes {
 				if matches(n.Title + "\n" + n.Body) {
-					if !addHit(searchHit{Type: "note", ID: n.ID, Title: n.Title, Snippet: makeSnippet(n.Body, terms[0])}) {
+					snip := makeSnippet(n.Body, terms[0])
+					if snip == "" || !strings.Contains(snip, "**") {
+						if ts := makeSnippet(n.Title, terms[0]); strings.Contains(ts, "**") {
+							snip = ts
+						}
+					}
+					if !addHit(searchHit{Type: "note", ID: n.ID, Title: n.Title, Snippet: snip}) {
 						return nil, out, nil
 					}
 				}
@@ -371,7 +379,13 @@ func (svc *Service) registerReadTools(s *sdkmcp.Server) {
 			for _, d := range docs {
 				plain := store.PlainText(d.Content)
 				if matches(d.Title + "\n" + plain) {
-					if !addHit(searchHit{Type: "doc", ID: d.ID, Title: d.Title, Snippet: makeSnippet(plain, terms[0])}) {
+					snip := makeSnippet(plain, terms[0])
+					if snip == "" || !strings.Contains(snip, "**") {
+						if ts := makeSnippet(d.Title, terms[0]); strings.Contains(ts, "**") {
+							snip = ts
+						}
+					}
+					if !addHit(searchHit{Type: "doc", ID: d.ID, Title: d.Title, Snippet: snip}) {
 						return nil, out, nil
 					}
 				}
@@ -835,6 +849,12 @@ func makeSnippet(text, term string) string {
 		}
 		return text
 	}
+	if idx+len(term) > len(text) {
+		if len(text) > 140 {
+			return text[:140] + "…"
+		}
+		return text
+	}
 	// Work on rune boundaries around idx so UTF-8 is never split.
 	start := max(idx-45, 0)
 	for start > 0 && (text[start]&0xc0) == 0x80 {
@@ -844,7 +864,13 @@ func makeSnippet(text, term string) string {
 	for end < len(text) && (text[end]&0xc0) == 0x80 {
 		end++
 	}
-	s := text[start:end]
+	matchEnd := idx + len(term)
+	var s string
+	if strings.EqualFold(text[idx:matchEnd], term) {
+		s = text[start:idx] + "**" + text[idx:matchEnd] + "**" + text[matchEnd:end]
+	} else {
+		s = text[start:end]
+	}
 	if start > 0 {
 		s = "…" + s
 	}

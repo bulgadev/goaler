@@ -29,6 +29,9 @@ var staticFS embed.FS
 func init() {
 	// Not in Go's built-in table, and slim containers have no /etc/mime.types.
 	_ = mime.AddExtensionType(".webmanifest", "application/manifest+json")
+	if sub, err := fs.Sub(staticFS, "static"); err == nil {
+		views.RegisterStaticHashes(sub)
+	}
 }
 
 const (
@@ -119,7 +122,15 @@ func NewHandler(s *store.Store, opts ...Option) http.Handler {
 	mux := http.NewServeMux()
 
 	static, _ := fs.Sub(staticFS, "static")
-	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServerFS(static)))
+	staticServer := http.StripPrefix("/static/", http.FileServerFS(static))
+	mux.Handle("GET /static/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("v") != "" {
+			w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+		} else {
+			w.Header().Set("Cache-Control", "public, max-age=300")
+		}
+		staticServer.ServeHTTP(w, r)
+	}))
 
 	h.routesSEO(mux)
 	h.routesAuth(mux)
@@ -145,6 +156,7 @@ func NewHandler(s *store.Store, opts ...Option) http.Handler {
 
 	h.routesDocs(mux)
 	h.routesSettings(mux)
+	h.routesCalendar(mux)
 	if h.enableMCP {
 		h.routesMCP(mux)
 	}

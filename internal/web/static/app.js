@@ -1,7 +1,8 @@
 {
   const modal = document.getElementById('modal');
-  const wrap = document.querySelector('.fab-wrap');
-  const fab = wrap.querySelector('.fab');
+  // The FAB opens a menu on the Todo page; on the calendar it is a plain button.
+  const wrap = document.querySelector('.fab-menu')?.closest('.fab-wrap');
+  const fab = wrap?.querySelector('.fab');
 
   const EASE = 'cubic-bezier(0.2, 0, 0, 1)';
   const reducedMotion = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -10,20 +11,22 @@
     return el.animate(keyframes, { duration, easing: EASE });
   };
 
-  const setMenu = (open) => {
-    wrap.classList.toggle('open', open);
-    fab.setAttribute('aria-expanded', String(open));
-  };
-  fab.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setMenu(!wrap.classList.contains('open'));
-  });
-  document.addEventListener('click', (e) => {
-    if (!wrap.contains(e.target) || e.target.closest('.fab-menu button')) setMenu(false);
-  });
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') setMenu(false);
-  });
+  if (wrap) {
+    const setMenu = (open) => {
+      wrap.classList.toggle('open', open);
+      fab.setAttribute('aria-expanded', String(open));
+    };
+    fab.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setMenu(!wrap.classList.contains('open'));
+    });
+    document.addEventListener('click', (e) => {
+      if (!wrap.contains(e.target) || e.target.closest('.fab-menu button')) setMenu(false);
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') setMenu(false);
+    });
+  }
 
   const grow = (t) => {
     t.style.height = 'auto';
@@ -238,10 +241,10 @@
     }
   });
 
-  // Ctrl/Cmd+Enter saves the note popup.
+  // Ctrl/Cmd+Enter saves the note and event popups.
   modal.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;
-    const form = e.target.closest('form.note-sheet');
+    const form = e.target.closest('form.note-sheet, form.event-sheet');
     if (!form) return;
     e.preventDefault();
     form.requestSubmit();

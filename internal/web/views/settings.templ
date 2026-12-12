@@ -45,6 +45,16 @@ templ SettingsPage(d SettingsData) {
 					</form>
 				</section>
 				<section class="settings-sec">
+					<form class="group" method="post" action="/settings/calendar">
+						<input type="hidden" name="enabled" value={ boolStr(!d.Calendar) }/>
+						<button type="submit" class="row row-btn" role="switch" aria-checked={ boolStr(d.Calendar) }>
+							@icon("calendar")
+							<span class="row-label">Calendar</span>
+							<span class="switch"></span>
+						</button>
+					</form>
+				</section>
+				<section class="settings-sec">
 					<div class="group">
 						if d.Passcode {
 							<a class="row" href="/settings/passcode/off" role="switch" aria-checked="true">
@@ -170,7 +180,7 @@ templ PinPage(mode string) {
 					</form>
 				}
 			</main>
-			<script src="/static/pin.js"></script>
+			<script src={ assetURL("pin.js") }></script>
 		</body>
 	</html>
 }
