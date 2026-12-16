@@ -19,6 +19,7 @@ var encryptedColumns = [][2]string{
 	{"folders", "name"},
 	{"docs", "title"}, {"docs", "content"},
 	{"events", "title"}, {"events", "day"}, {"events", "time_of_day"},
+	{"tags", "name"},
 }
 
 // assertNoPlaintext reads the raw SQLite file contents through SQL (bypassing

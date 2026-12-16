@@ -229,6 +229,17 @@ type apiGoal struct {
 	// Unix seconds when Done/Count reset (local midnight / Monday), 0 = never.
 	// Lets a cached copy stop showing yesterday's state before it syncs.
 	PeriodEnd int64 `json:"period_end"`
+	// Flag id (see tags in /today), null = no flag.
+	TagID *int64 `json:"tag_id"`
+}
+
+// apiTag is a goal flag. Goals whose flag is hidden are left off the
+// web Todo list; clients decide for themselves.
+type apiTag struct {
+	ID     int64  `json:"id"`
+	Name   string `json:"name"`
+	Color  string `json:"color"`
+	Hidden bool   `json:"hidden"`
 }
 
 type apiNote struct {
@@ -274,7 +285,11 @@ func toAPIGoal(us *store.UserStore, g *store.Goal) apiGoal {
 	if t := us.PeriodEnd(g.Kind); !t.IsZero() {
 		end = t.Unix()
 	}
-	return apiGoal{ID: g.ID, Title: g.Title, Kind: g.Kind, Points: g.Points, Done: g.Done, Count: g.CountToday, PeriodEnd: end}
+	out := apiGoal{ID: g.ID, Title: g.Title, Kind: g.Kind, Points: g.Points, Done: g.Done, Count: g.CountToday, PeriodEnd: end}
+	if g.TagID != 0 {
+		out.TagID = &g.TagID
+	}
+	return out
 }
 
 func toAPINote(n *store.Note) apiNote {
@@ -622,6 +637,11 @@ func (h *handler) apiToday(w http.ResponseWriter, r *http.Request) {
 		apiFail(w, r, err)
 		return
 	}
+	tags, err := us.Tags()
+	if err != nil {
+		apiFail(w, r, err)
+		return
+	}
 	notes, err := us.Notes()
 	if err != nil {
 		apiFail(w, r, err)
@@ -637,8 +657,12 @@ func (h *handler) apiToday(w http.ResponseWriter, r *http.Request) {
 		// Unix seconds of the next local midnight, when points.today resets.
 		DayEnd int64     `json:"day_end"`
 		Goals  []apiGoal `json:"goals"`
+		Tags   []apiTag  `json:"tags"`
 		Notes  []apiNote `json:"notes"`
-	}{Points: pts, DayEnd: us.PeriodEnd(store.KindDaily).Unix(), Goals: []apiGoal{}, Notes: []apiNote{}}
+	}{Points: pts, DayEnd: us.PeriodEnd(store.KindDaily).Unix(), Goals: []apiGoal{}, Tags: []apiTag{}, Notes: []apiNote{}}
+	for _, t := range tags {
+		out.Tags = append(out.Tags, apiTag{ID: t.ID, Name: t.Name, Color: t.Color, Hidden: t.Hidden})
+	}
 	for _, g := range goals {
 		out.Goals = append(out.Goals, toAPIGoal(us, g))
 	}
@@ -654,6 +678,30 @@ type goalBody struct {
 	Title  *string     `json:"title"`
 	Kind   *store.Kind `json:"kind"`
 	Points *int        `json:"points"`
+	// Flag id; 0 clears it, absent keeps it.
+	TagID *int64 `json:"tag_id"`
+}
+
+// applyTag sets the flag named in a goal body, if any. An unknown flag id
+// is a bad request rather than a silent no-op.
+func (b goalBody) applyTag(w http.ResponseWriter, r *http.Request, us *store.UserStore, g *store.Goal) (*store.Goal, bool) {
+	if b.TagID == nil {
+		return g, true
+	}
+	if err := us.SetGoalTag(g.ID, *b.TagID); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			apiError(w, http.StatusBadRequest, "bad_request", "Unknown flag.")
+		} else {
+			apiFail(w, r, err)
+		}
+		return nil, false
+	}
+	g, err := us.Goal(g.ID)
+	if err != nil {
+		apiFail(w, r, err)
+		return nil, false
+	}
+	return g, true
 }
 
 func (b goalBody) apply(title string, kind store.Kind, points int) (string, store.Kind, int, bool) {
@@ -680,9 +728,22 @@ func (h *handler) apiCreateGoal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	us := h.userStore(r)
+	if in.TagID != nil && *in.TagID != 0 {
+		if _, err := us.Tag(*in.TagID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				apiError(w, http.StatusBadRequest, "bad_request", "Unknown flag.")
+			} else {
+				apiFail(w, r, err)
+			}
+			return
+		}
+	}
 	g, err := us.CreateGoal(title, kind, points)
 	if err != nil {
 		apiFail(w, r, err)
+		return
+	}
+	if g, ok = in.applyTag(w, r, us, g); !ok {
 		return
 	}
 	writeJSON(w, http.StatusCreated, toAPIGoal(us, g))
@@ -711,6 +772,9 @@ func (h *handler) apiUpdateGoal(w http.ResponseWriter, r *http.Request) {
 	g, err := us.UpdateGoal(id, title, kind, points)
 	if err != nil {
 		apiFail(w, r, err)
+		return
+	}
+	if g, ok = in.applyTag(w, r, us, g); !ok {
 		return
 	}
 	h.writeGoalAndPoints(w, r, us, g)

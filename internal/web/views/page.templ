@@ -79,7 +79,7 @@ templ topBar(active string, p store.Points) {
 	</header>
 }
 
-templ Page(p store.Points, goals []*store.Goal, notes []*store.Note) {
+templ Page(p store.Points, goals GoalsData, notes []*store.Note) {
 	<!DOCTYPE html>
 	<html lang="en">
 		@head("Goaler")

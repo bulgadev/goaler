@@ -91,6 +91,8 @@ This runs `VACUUM` plus a write-ahead-log truncate. The server also does this on
 
 Each completion records its own point snapshot, so editing a goal's point value later does not change past totals. Unchecking removes the completion from the current period. Deleting a goal removes its completion history.
 
+A goal can carry one colored flag: the flag button at the bottom of the goal popup opens a short list where you pick a flag or type a new name to create one. The flags show in a row above the list: tap one to hide its goals, tap again to bring them back. The pencil at the end of that row renames, recolors (tap the flag) or deletes flags. Hiding only filters the list; hidden goals still pay out and still count toward points. Flag names are encrypted like goal titles.
+
 ### Sticky notes and long-form notes
 
 - The Todo view keeps colored quick notes below the goal checklist. Clicking outside a popup saves it; Escape discards; clearing a note deletes it.
@@ -145,7 +147,7 @@ Debug builds may reach `http://10.0.2.2` (the host machine from the emulator); r
 
 ### JSON API
 
-`/api/v1` serves the mobile app. Clients sign in with `POST /api/v1/login` and send `Authorization: Bearer <token>`; app sessions last a year. Sign-up (and a first login on an account that predates encryption) returns a one-time `recovery_key` and its `recovery_key_id`. Once the user has saved it, confirm with `POST /api/v1/me/recovery-key/ack` and `{"recovery_key_id": "..."}`, which returns `204`. Until then, the user object (`GET /api/v1/me`) reports `"recovery_key_pending": true`. `POST /api/v1/recover` takes `username`, `recovery_key` and `new_password`; `POST /api/v1/me/recovery-key` takes `current_password` and returns a new key. All of these fields are additive: older clients ignore them. Write bodies must be `application/json`. `POST` creates accept an `Idempotency-Key` header so retries do not duplicate items. Notes carry a `version`; a stale `PUT /api/v1/docs/{id}` returns `409` with the current note. Errors look like `{"error":"code","message":"..."}`; see the comment at the top of `internal/web/api.go` for the codes.
+`/api/v1` serves the mobile app. Clients sign in with `POST /api/v1/login` and send `Authorization: Bearer <token>`; app sessions last a year. Sign-up (and a first login on an account that predates encryption) returns a one-time `recovery_key` and its `recovery_key_id`. Once the user has saved it, confirm with `POST /api/v1/me/recovery-key/ack` and `{"recovery_key_id": "..."}`, which returns `204`. Until then, the user object (`GET /api/v1/me`) reports `"recovery_key_pending": true`. `POST /api/v1/recover` takes `username`, `recovery_key` and `new_password`; `POST /api/v1/me/recovery-key` takes `current_password` and returns a new key. All of these fields are additive: older clients ignore them. Goals also carry a `tag_id` (their flag, or `null`), `GET /api/v1/today` lists the flags under `tags` (`id`, `name`, `color`, `hidden`), and goal create and update accept `tag_id` (`0` clears it). Write bodies must be `application/json`. `POST` creates accept an `Idempotency-Key` header so retries do not duplicate items. Notes carry a `version`; a stale `PUT /api/v1/docs/{id}` returns `409` with the current note. Errors look like `{"error":"code","message":"..."}`; see the comment at the top of `internal/web/api.go` for the codes.
 
 ### Security & encryption
 

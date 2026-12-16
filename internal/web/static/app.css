@@ -111,6 +111,96 @@ main { padding: 32px max(16px, 3vw) 120px; }
 .undo:active { transform: scale(.92); }
 .undo .i { width: 16px; height: 16px; }
 
+/* goal flags: one small colored flag per goal; the bar above the list hides them */
+.f-red { --flag: #d93025; }
+.f-orange { --flag: #e8710a; }
+.f-yellow { --flag: #f2a600; }
+.f-green { --flag: #1e8e3e; }
+.f-teal { --flag: #129eaf; }
+.f-blue { --flag: #1a73e8; }
+.f-purple { --flag: #9334e6; }
+.f-pink { --flag: #d01884; }
+.flag > .i, .flag-chip > .i, .flag-btn > .i { color: var(--flag, inherit); }
+.i .cloth { transition: fill .15s var(--ease); }
+.flag .cloth, .flag-btn .cloth, .flag-chip[aria-pressed=true] .cloth { fill: currentColor; }
+
+.flag { display: grid; place-items: center; flex: none; width: 22px; height: 22px; }
+.flag .i { width: 15px; height: 15px; }
+.goal.done .flag { opacity: .45; }
+
+.flag-bar { max-width: 600px; margin: -14px auto 10px; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+.flag-chip {
+  display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 9px 0 7px;
+  border-radius: 14px; font-size: 13px; color: var(--muted);
+  transition: background .12s var(--ease), color .15s var(--ease), transform .12s var(--ease);
+}
+.flag-chip:hover { background: var(--hover); color: var(--ink); }
+.flag-chip:active { transform: scale(.96); }
+.flag-chip .i { width: 14px; height: 14px; }
+.flag-chip[aria-pressed=false] { color: var(--faint); }
+.flag-edit {
+  width: 28px; height: 28px; border-radius: 50%; flex: none;
+  display: grid; place-items: center; color: var(--faint);
+  transition: opacity .15s var(--ease), background .12s var(--ease), color .12s var(--ease), transform .12s var(--ease);
+}
+.flag-edit:hover { background: rgba(95, 99, 104, .12); color: var(--ink); }
+.flag-edit:active { transform: scale(.92); }
+.flag-edit .i { width: 15px; height: 15px; }
+
+/* flag menu in the goal popup: a small list, opened from the bar */
+.flag-toggle {
+  display: inline-flex; align-items: center; gap: 6px; height: 36px; min-width: 36px; padding: 0 8px;
+  border-radius: 18px; font-size: 13px; color: var(--muted);
+  transition: background .12s var(--ease), color .12s var(--ease), transform .12s var(--ease);
+}
+.flag-toggle:hover, .flag-toggle[aria-expanded=true] { background: rgba(95, 99, 104, .12); color: var(--ink); }
+.flag-toggle:active { transform: scale(.95); }
+.flag-toggle .i { width: 18px; height: 18px; }
+.flag-toggle.set { padding-right: 12px; }
+.flag-toggle.set .i { color: var(--flag); }
+.flag-toggle.set .cloth { fill: currentColor; }
+.flag-toggle span:empty { display: none; }
+
+.flag-menu { margin: 10px -16px 0; padding: 6px 0; border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); }
+.flag-menu[hidden] { display: none; }
+.sheet .flag-find { width: 100%; padding: 6px 16px 8px; font-size: 14px; }
+.flag-opts { max-height: 216px; overflow-y: auto; }
+.flag-opt {
+  display: flex; align-items: center; gap: 12px; width: 100%; height: 36px; padding: 0 16px;
+  font-size: 14px; text-align: left; transition: background .12s var(--ease);
+}
+.flag-opt:hover, .flag-opt:focus-visible { background: var(--hover); outline: 0; }
+.flag-opt span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.flag-opt .i { width: 16px; height: 16px; }
+.flag-opt > .i:first-child { color: var(--flag, var(--muted)); }
+.flag-opt .cloth { fill: currentColor; }
+.flag-opt > .i:last-child { color: var(--ink); visibility: hidden; }
+.flag-opt[aria-selected=true] > .i:last-child { visibility: visible; }
+.flag-opt[hidden] { display: none; }
+.flag-create { color: var(--muted); }
+
+/* flags popup: tap a flag to change its color, rename in place */
+.tags-sheet { padding-top: 8px; }
+.tag-row { display: flex; align-items: center; gap: 8px; min-height: 48px; }
+.flag-btn {
+  width: 36px; height: 36px; border-radius: 50%; flex: none;
+  display: grid; place-items: center; color: var(--faint);
+  transition: background .12s var(--ease), transform .12s var(--ease);
+}
+button.flag-btn:hover { background: rgba(95, 99, 104, .12); }
+button.flag-btn:active { transform: scale(.9); }
+.flag-btn .i { width: 20px; height: 20px; }
+.sheet .tag-name { flex: 1; font-size: 16px; padding: 8px 0; border-bottom: 1px solid transparent; transition: border-color .15s var(--ease); }
+.sheet .tag-name:focus { border-bottom-color: var(--line); }
+.tag-row .icon-btn { transition: opacity .15s var(--ease), background .12s var(--ease), color .12s var(--ease), transform .12s var(--ease); }
+
+@media (hover: hover) {
+  .flag-edit { opacity: 0; }
+  .flag-bar:hover .flag-edit, .flag-edit:focus-visible { opacity: 1; }
+  .tag-row .icon-btn { opacity: 0; }
+  .tag-row:hover .icon-btn, .tag-row:focus-within .icon-btn { opacity: 1; }
+}
+
 /* notes: Keep's masonry of 240px cards */
 .notes { columns: 240px; column-gap: 16px; max-width: 1280px; margin: 0 auto; }
 .note {
@@ -355,6 +445,12 @@ html:has(.pin-body) { height: 100%; }
   .swatch { width: 30px; height: 30px; }
   .note-sheet .swatches, .event-sheet .swatches { flex-basis: 100%; justify-content: space-between; }
   .chip { padding: 8px 14px; }
+  .flag-bar { margin-top: -4px; }
+  .flag-chip { height: 34px; }
+  .flag-edit { width: 34px; height: 34px; }
+  .flag-toggle { height: 44px; min-width: 44px; padding: 0 12px; border-radius: 22px; }
+  .sheet .flag-find { font-size: 16px; }
+  .flag-opt { height: 44px; font-size: 15px; }
   /* iOS zooms into any focused field smaller than 16px. */
   .sheet textarea, .pts-field input, .field input, .field textarea,
   .settings-field input, .settings-field select { font-size: 16px; }

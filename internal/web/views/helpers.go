@@ -40,6 +40,7 @@ func assetURL(name string) string {
 }
 
 func goalURL(g *store.Goal, suffix string) string { return fmt.Sprintf("/goals/%d%s", g.ID, suffix) }
+func tagURL(t *store.Tag, suffix string) string   { return fmt.Sprintf("/tags/%d%s", t.ID, suffix) }
 func noteURL(n *store.Note, suffix string) string { return fmt.Sprintf("/notes/%d%s", n.ID, suffix) }
 func docURL(d *store.Doc, suffix string) string   { return fmt.Sprintf("/docs/%d%s", d.ID, suffix) }
 func itoa(i int) string                           { return fmt.Sprint(i) }
@@ -100,6 +101,14 @@ func splitDone(goals []*store.Goal) (open, done []*store.Goal) {
 
 func open(goals []*store.Goal) []*store.Goal { o, _ := splitDone(goals); return o }
 func done(goals []*store.Goal) []*store.Goal { _, d := splitDone(goals); return d }
+
+// pickedTag is goal g's flag among tags, or nil.
+func pickedTag(g *store.Goal, tags []*store.Tag) *store.Tag {
+	if g == nil {
+		return nil
+	}
+	return GoalsData{Tags: tags}.tag(g.TagID)
+}
 
 func boolStr(b bool) string {
 	if b {

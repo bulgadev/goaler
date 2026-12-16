@@ -22,6 +22,35 @@ func recoveryPending(ctx context.Context) bool {
 	return v
 }
 
+// GoalsData is the Todo list: goals plus the user's flags.
+type GoalsData struct {
+	Goals []*store.Goal
+	Tags  []*store.Tag
+}
+
+func (d GoalsData) tag(id int64) *store.Tag {
+	if id == 0 {
+		return nil
+	}
+	for _, t := range d.Tags {
+		if t.ID == id {
+			return t
+		}
+	}
+	return nil
+}
+
+// visible drops the goals whose flag is hidden.
+func (d GoalsData) visible() []*store.Goal {
+	out := make([]*store.Goal, 0, len(d.Goals))
+	for _, g := range d.Goals {
+		if t := d.tag(g.TagID); t == nil || !t.Hidden {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
 type HomeData struct {
 	PublicURL   string
 	GitHubURL   string

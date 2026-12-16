@@ -138,6 +138,7 @@ func NewHandler(s *store.Store, opts ...Option) http.Handler {
 	mux.HandleFunc("GET /{$}", h.root)
 	mux.HandleFunc("GET /home", h.homePage)
 
+	mux.HandleFunc("GET /goals/list", h.renderGoals)
 	mux.HandleFunc("GET /goals/new", h.goalNew)
 	mux.HandleFunc("GET /goals/{id}/edit", h.goalEdit)
 	mux.HandleFunc("POST /goals", h.createGoal)
@@ -146,6 +147,12 @@ func NewHandler(s *store.Store, opts ...Option) http.Handler {
 	mux.HandleFunc("POST /goals/{id}/toggle", h.goalAction((*store.UserStore).Toggle))
 	mux.HandleFunc("POST /goals/{id}/complete", h.goalAction((*store.UserStore).Complete))
 	mux.HandleFunc("POST /goals/{id}/undo", h.goalAction((*store.UserStore).Undo))
+
+	mux.HandleFunc("GET /tags/edit", h.tagsEdit)
+	mux.HandleFunc("POST /tags", h.createTag)
+	mux.HandleFunc("PUT /tags/{id}", h.updateTag)
+	mux.HandleFunc("DELETE /tags/{id}", h.deleteTag)
+	mux.HandleFunc("POST /tags/{id}/hide", h.toggleTagHidden)
 
 	mux.HandleFunc("GET /notes/new", h.noteNew)
 	mux.HandleFunc("GET /notes/{id}/edit", h.noteEdit)
@@ -349,10 +356,19 @@ func parseGoal(r *http.Request) (goalInput, bool) {
 	return in, in.title != "" && in.kind.Valid()
 }
 
+func goalsData(us *store.UserStore) (views.GoalsData, error) {
+	goals, err := us.Goals()
+	if err != nil {
+		return views.GoalsData{}, err
+	}
+	tags, err := us.Tags()
+	return views.GoalsData{Goals: goals, Tags: tags}, err
+}
+
 // renderGoals re-renders the whole goal list plus the points badge (OOB).
 func (h *handler) renderGoals(w http.ResponseWriter, r *http.Request) {
 	us := h.userStore(r)
-	goals, err := us.Goals()
+	gd, err := goalsData(us)
 	if err != nil {
 		fail(w, r, err)
 		return
@@ -362,7 +378,7 @@ func (h *handler) renderGoals(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	render(w, r, views.GoalList(goals), views.Points(pts, true))
+	render(w, r, views.GoalList(gd), views.Points(pts, true))
 }
 
 func (h *handler) renderNotes(w http.ResponseWriter, r *http.Request) {
@@ -399,7 +415,7 @@ func (h *handler) homePage(w http.ResponseWriter, r *http.Request) {
 
 func (h *handler) index(w http.ResponseWriter, r *http.Request) {
 	us := h.userStore(r)
-	goals, err := us.Goals()
+	gd, err := goalsData(us)
 	if err != nil {
 		fail(w, r, err)
 		return
@@ -414,7 +430,7 @@ func (h *handler) index(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	render(w, r, views.Page(pts, goals, notes))
+	render(w, r, views.Page(pts, gd, notes))
 }
 
 // ---- goals ----
@@ -425,7 +441,12 @@ func (h *handler) createGoal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "title and valid kind required", http.StatusBadRequest)
 		return
 	}
-	if _, err := h.userStore(r).CreateGoal(in.title, in.kind, in.points); err != nil {
+	us := h.userStore(r)
+	g, err := us.CreateGoal(in.title, in.kind, in.points)
+	if err == nil {
+		err = applyGoalTag(us, g.ID, r)
+	}
+	if err != nil {
 		fail(w, r, err)
 		return
 	}
@@ -433,8 +454,38 @@ func (h *handler) createGoal(w http.ResponseWriter, r *http.Request) {
 	h.renderGoals(w, r)
 }
 
+// applyGoalTag sets the goal's flag from the popup: a typed new flag name
+// wins over the picked one. A goal given a hidden flag shows the flag again,
+// so the goal just saved doesn't vanish.
+func applyGoalTag(us *store.UserStore, goalID int64, r *http.Request) error {
+	var tagID int64
+	if name := store.CleanTagName(r.FormValue("new_tag")); name != "" {
+		t, err := us.CreateTag(name, "")
+		if err != nil {
+			return err
+		}
+		tagID = t.ID
+	} else if id, err := strconv.ParseInt(r.FormValue("tag"), 10, 64); err == nil {
+		tagID = id
+	}
+	err := us.SetGoalTag(goalID, tagID)
+	if errors.Is(err, store.ErrNotFound) && tagID != 0 {
+		// The flag was deleted meanwhile: save the goal without one.
+		tagID, err = 0, us.SetGoalTag(goalID, 0)
+	}
+	if err != nil || tagID == 0 {
+		return err
+	}
+	return us.SetTagHidden(tagID, false)
+}
+
 func (h *handler) goalNew(w http.ResponseWriter, r *http.Request) {
-	render(w, r, views.GoalDialog(nil))
+	tags, err := h.userStore(r).Tags()
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	render(w, r, views.GoalDialog(nil, tags))
 }
 
 func (h *handler) goalEdit(w http.ResponseWriter, r *http.Request) {
@@ -443,12 +494,18 @@ func (h *handler) goalEdit(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, err)
 		return
 	}
-	g, err := h.userStore(r).Goal(id)
+	us := h.userStore(r)
+	g, err := us.Goal(id)
 	if err != nil {
 		fail(w, r, err)
 		return
 	}
-	render(w, r, views.GoalDialog(g))
+	tags, err := us.Tags()
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	render(w, r, views.GoalDialog(g, tags))
 }
 
 func (h *handler) updateGoal(w http.ResponseWriter, r *http.Request) {
@@ -462,7 +519,12 @@ func (h *handler) updateGoal(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "title and valid kind required", http.StatusBadRequest)
 		return
 	}
-	if _, err := h.userStore(r).UpdateGoal(id, in.title, in.kind, in.points); err != nil {
+	us := h.userStore(r)
+	_, err = us.UpdateGoal(id, in.title, in.kind, in.points)
+	if err == nil {
+		err = applyGoalTag(us, id, r)
+	}
+	if err != nil {
 		fail(w, r, err)
 		return
 	}
@@ -497,6 +559,85 @@ func (h *handler) goalAction(action func(*store.UserStore, int64) (*store.Goal, 
 		}
 		h.renderGoals(w, r)
 	}
+}
+
+// ---- flags ----
+
+func (h *handler) tagsEdit(w http.ResponseWriter, r *http.Request) {
+	tags, err := h.userStore(r).Tags()
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	render(w, r, views.TagsDialog(tags, false))
+}
+
+func (h *handler) createTag(w http.ResponseWriter, r *http.Request) {
+	us := h.userStore(r)
+	if name := store.CleanTagName(r.FormValue("name")); name != "" {
+		if _, err := us.CreateTag(name, ""); err != nil && !errors.Is(err, store.ErrTooManyTags) {
+			fail(w, r, err)
+			return
+		}
+	}
+	tags, err := us.Tags()
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	render(w, r, views.TagsDialog(tags, true))
+}
+
+// updateTag renames a flag; with cycle=1 (tapping the flag) it also moves
+// to the next color.
+func (h *handler) updateTag(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	us := h.userStore(r)
+	cur, err := us.Tag(id)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	color := cur.Color
+	if r.FormValue("cycle") == "1" {
+		color = store.NextTagColor(color)
+	}
+	t, err := us.UpdateTag(id, r.FormValue("name"), color)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	render(w, r, views.TagRow(t))
+}
+
+func (h *handler) deleteTag(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	if err := h.userStore(r).DeleteTag(id); err != nil {
+		fail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+}
+
+func (h *handler) toggleTagHidden(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	if err := h.userStore(r).ToggleTagHidden(id); err != nil {
+		fail(w, r, err)
+		return
+	}
+	h.renderGoals(w, r)
 }
 
 // ---- notes ----

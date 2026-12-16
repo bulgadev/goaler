@@ -2,17 +2,20 @@ package views
 
 import "goaler/internal/store"
 
-templ GoalList(goals []*store.Goal) {
+templ GoalList(d GoalsData) {
 	<section id="goals">
-		if len(goals) > 0 {
+		if len(d.Tags) > 0 {
+			@flagBar(d.Tags)
+		}
+		if goals := d.visible(); len(goals) > 0 {
 			<div class="goals">
 				for _, g := range open(goals) {
-					@goalRow(g)
+					@goalRow(g, d.tag(g.TagID))
 				}
 				if len(done(goals)) > 0 {
 					<hr/>
 					for _, g := range done(goals) {
-						@goalRow(g)
+						@goalRow(g, d.tag(g.TagID))
 					}
 				}
 			</div>
@@ -20,7 +23,29 @@ templ GoalList(goals []*store.Goal) {
 	</section>
 }
 
-templ goalRow(g *store.Goal) {
+// flagBar sits above the list: tapping a flag hides or shows its goals.
+templ flagBar(tags []*store.Tag) {
+	<div class="flag-bar">
+		for _, t := range tags {
+			<button
+				class={ "flag-chip", "f-" + t.Color }
+				aria-pressed={ boolStr(!t.Hidden) }
+				hx-post={ tagURL(t, "/hide") }
+				hx-target="#goals"
+				hx-swap="outerHTML"
+				hx-disabled-elt="this"
+			>
+				@icon("flag")
+				<span>{ t.Name }</span>
+			</button>
+		}
+		<button class="flag-edit" aria-label="Edit flags" title="Edit flags" hx-get="/tags/edit" hx-target="#modal">
+			@icon("edit")
+		</button>
+	</div>
+}
+
+templ goalRow(g *store.Goal, t *store.Tag) {
 	<div class={ "goal", templ.KV("done", g.Done) } data-goal-id={ i64toa(g.ID) }>
 		if g.Kind == store.KindRepeat {
 			<button
@@ -67,12 +92,17 @@ templ goalRow(g *store.Goal) {
 					<span class="meta count">×{ itoa(g.CountToday) }</span>
 				}
 		}
+		if t != nil {
+			<span class={ "flag", "f-" + t.Color } role="img" aria-label={ t.Name } title={ t.Name }>
+				@icon("flag")
+			</span>
+		}
 		<span class="meta pts">+{ itoa(g.Points) }</span>
 	</div>
 }
 
 // GoalDialog is the create (g == nil) / edit popup.
-templ GoalDialog(g *store.Goal) {
+templ GoalDialog(g *store.Goal, tags []*store.Tag) {
 	<form
 		class="sheet"
 		if g == nil {
@@ -124,14 +154,143 @@ templ GoalDialog(g *store.Goal) {
 				/>
 			</label>
 		</div>
+		@flagMenu(pickedTag(g, tags), tags)
 		<div class="sheet-bar">
 			if g != nil {
 				<button type="button" class="icon-btn" aria-label="Delete" title="Delete" hx-delete={ goalURL(g, "") } hx-target="#goals" hx-swap="outerHTML">
 					@icon("trash")
 				</button>
 			}
+			@flagToggle(pickedTag(g, tags))
 			<span class="grow"></span>
 			<button type="submit" class="text-btn">Save</button>
 		</div>
+	</form>
+}
+
+// flagMenu is the goal popup's flag picker, Keep's "Label note" menu: type
+// to find a flag or create one, tap a row to pick it. It opens from
+// flagToggle in the bar; the picked flag rides in the hidden fields.
+templ flagMenu(picked *store.Tag, tags []*store.Tag) {
+	<input
+		type="hidden"
+		name="tag"
+		if picked != nil {
+			value={ i64toa(picked.ID) }
+		}
+	/>
+	<input type="hidden" name="new_tag"/>
+	<div class="flag-menu" data-new-color={ store.NewTagColor(tags) } hidden>
+		<input class="flag-find" placeholder="Flag name" maxlength="40" autocomplete="off" aria-label="Flag name"/>
+		<div class="flag-opts" role="listbox" aria-label="Flags">
+			for _, t := range tags {
+				<button
+					type="button"
+					role="option"
+					class={ "flag-opt", "f-" + t.Color }
+					data-id={ i64toa(t.ID) }
+					data-name={ t.Name }
+					aria-selected={ boolStr(picked != nil && picked.ID == t.ID) }
+				>
+					@icon("flag")
+					<span>{ t.Name }</span>
+					@icon("check")
+				</button>
+			}
+			<button type="button" class="flag-opt flag-create" hidden>
+				@icon("plus")
+				<span></span>
+			</button>
+		</div>
+	</div>
+}
+
+templ flagToggle(picked *store.Tag) {
+	<button
+		type="button"
+		if picked != nil {
+			class={ "flag-toggle", "set", "f-" + picked.Color }
+		} else {
+			class="flag-toggle"
+		}
+		aria-label="Flag"
+		title="Flag"
+		aria-expanded="false"
+	>
+		@icon("flag")
+		<span>
+			if picked != nil {
+				{ picked.Name }
+			}
+		</span>
+	</button>
+}
+
+// TagsDialog edits flags: tap a flag to change its color, rename in place.
+templ TagsDialog(tags []*store.Tag, focusNew bool) {
+	<div class="sheet tags-sheet">
+		for _, t := range tags {
+			@TagRow(t)
+		}
+		<form class="tag-row" hx-post="/tags" hx-target="#modal">
+			<span class="flag-btn">
+				@icon("plus")
+			</span>
+			<input
+				class="tag-name"
+				name="name"
+				placeholder="New flag"
+				maxlength="40"
+				autocomplete="off"
+				aria-label="New flag"
+				required
+				if focusNew {
+					autofocus
+				}
+			/>
+		</form>
+		<div class="sheet-bar">
+			<span class="grow"></span>
+			<button type="button" class="text-btn" data-close-modal>Done</button>
+		</div>
+	</div>
+}
+
+templ TagRow(t *store.Tag) {
+	<form
+		class="tag-row"
+		hx-put={ tagURL(t, "") }
+		hx-trigger="change, submit"
+		hx-sync="this:replace"
+		hx-target="this"
+		hx-swap="outerHTML"
+	>
+		<button
+			type="button"
+			class={ "flag-btn", "f-" + t.Color }
+			aria-label="Change color"
+			title="Change color"
+			hx-put={ tagURL(t, "") }
+			hx-include="closest form"
+			hx-vals='{"cycle":"1"}'
+			hx-target="closest .tag-row"
+			hx-swap="outerHTML"
+			hx-sync="closest form:replace"
+		>
+			@icon("flag")
+		</button>
+		<input class="tag-name" name="name" value={ t.Name } maxlength="40" autocomplete="off" aria-label="Flag name" required/>
+		<button
+			type="button"
+			class="icon-btn"
+			aria-label="Delete"
+			title="Delete"
+			hx-delete={ tagURL(t, "") }
+			hx-target="closest .tag-row"
+			hx-swap="delete"
+			hx-sync="closest form:replace"
+		>
+			@icon("trash")
+		</button>
 	</form>
 }

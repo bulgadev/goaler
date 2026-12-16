@@ -221,9 +221,142 @@
     e.preventDefault();
     closeModal();
   });
+  // The flags popup saves as you go. On close, send what's still typed
+  // (a rename without blur, a new flag without Enter), then redraw the list
+  // so the bar and the goal rows pick up every change.
+  const flushFlags = (sheet) => {
+    const send = (url, method, name) =>
+      fetch(url, { method, body: new URLSearchParams({ name }) }).catch(() => {});
+    const reqs = [];
+    for (const row of sheet.querySelectorAll('form.tag-row')) {
+      const input = row.querySelector('.tag-name');
+      const name = input?.value.trim();
+      if (!name || input.value === input.defaultValue) continue;
+      if (row.hasAttribute('hx-put')) reqs.push(send(row.getAttribute('hx-put'), 'PUT', name));
+      else reqs.push(send('/tags', 'POST', name));
+    }
+    Promise.all(reqs).then(() => htmx.ajax('GET', '/goals/list', { target: '#goals', swap: 'outerHTML' }));
+  };
+
   modal.addEventListener('close', () => {
     cancelClose();
+    const sheet = modal.querySelector('.tags-sheet');
+    if (sheet) flushFlags(sheet);
     modal.innerHTML = '';
+  });
+
+  modal.addEventListener('click', (e) => {
+    if (e.target.closest('[data-close-modal]')) closeModal();
+  });
+
+  // Goal popup flag menu (Keep's "Label note"): the flag button in the bar
+  // opens a short list; typing filters it or offers to create the name.
+  const flagMenu = () => {
+    const menu = modal.querySelector('.flag-menu');
+    if (!menu) return null;
+    const form = menu.closest('form');
+    return {
+      menu, form,
+      find: menu.querySelector('.flag-find'),
+      create: menu.querySelector('.flag-create'),
+      toggle: form.querySelector('.flag-toggle'),
+      tag: form.querySelector('input[name=tag]'),
+      newTag: form.querySelector('input[name=new_tag]'),
+    };
+  };
+  const setFlagMenu = (m, open) => {
+    m.menu.hidden = !open;
+    m.toggle.setAttribute('aria-expanded', String(open));
+    if (open) {
+      m.find.value = '';
+      filterFlags(m);
+      m.find.focus();
+      anim(m.menu, [{ opacity: 0, transform: 'translateY(-4px)' }, { opacity: 1, transform: 'none' }], 140);
+    }
+  };
+  const filterFlags = (m) => {
+    const q = m.find.value.trim();
+    const lq = q.toLowerCase();
+    let exact = false;
+    for (const opt of m.menu.querySelectorAll('.flag-opt[data-id]')) {
+      const name = opt.dataset.name.toLowerCase();
+      opt.hidden = lq !== '' && !name.includes(lq);
+      if (name === lq) exact = true;
+    }
+    m.create.hidden = q === '' || exact;
+    m.create.querySelector('span').textContent = `Create "${q}"`;
+  };
+  // Show the pick on the bar button: its flag in color, its name beside it.
+  const pickFlag = (m, name, color) => {
+    m.toggle.className = 'flag-toggle' + (name ? ` set f-${color}` : '');
+    m.toggle.querySelector('span').textContent = name;
+    for (const opt of m.menu.querySelectorAll('.flag-opt[data-id]')) {
+      opt.setAttribute('aria-selected', String(opt.dataset.id === m.tag.value && !m.newTag.value));
+    }
+    setFlagMenu(m, false);
+    m.toggle.focus();
+  };
+  const chooseFlag = (m, opt) => {
+    if (opt === m.create) {
+      m.tag.value = '';
+      m.newTag.value = m.find.value.trim();
+      pickFlag(m, m.newTag.value, m.menu.dataset.newColor);
+      return;
+    }
+    const again = opt.getAttribute('aria-selected') === 'true';
+    m.newTag.value = '';
+    m.tag.value = again ? '' : opt.dataset.id;
+    const color = [...opt.classList].find((c) => c.startsWith('f-'))?.slice(2) || '';
+    pickFlag(m, again ? '' : opt.dataset.name, color);
+  };
+
+  modal.addEventListener('click', (e) => {
+    const m = flagMenu();
+    if (!m) return;
+    if (e.target.closest('.flag-toggle')) {
+      setFlagMenu(m, m.menu.hidden);
+      return;
+    }
+    const opt = e.target.closest('.flag-opt');
+    if (opt) chooseFlag(m, opt);
+  });
+  modal.addEventListener('input', (e) => {
+    if (e.target.classList.contains('flag-find')) filterFlags(flagMenu());
+  });
+  modal.addEventListener('keydown', (e) => {
+    if (!e.target.closest?.('.flag-menu')) return;
+    const m = flagMenu();
+    if (e.key === 'Escape') {
+      // Closes the menu, not the popup.
+      e.preventDefault();
+      e.stopPropagation();
+      setFlagMenu(m, false);
+      m.toggle.focus();
+    } else if (e.key === 'Enter' && e.target === m.find) {
+      // Enter takes the first visible row (an exact match before "Create").
+      e.preventDefault();
+      const first = [...m.menu.querySelectorAll('.flag-opt')].find((o) => !o.hidden);
+      if (first && m.find.value.trim()) chooseFlag(m, first);
+    } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      const opts = [...m.menu.querySelectorAll('.flag-opt')].filter((o) => !o.hidden);
+      const items = [m.find, ...opts];
+      const i = items.indexOf(e.target);
+      const next = items[Math.min(Math.max(i + (e.key === 'ArrowDown' ? 1 : -1), 0), items.length - 1)];
+      if (next) {
+        e.preventDefault();
+        next.focus();
+      }
+    }
+  });
+
+  // A new color pops a little, so the tap reads as the cause.
+  document.body.addEventListener('htmx:afterSwap', (e) => {
+    const row = e.detail.target;
+    if (!row?.classList?.contains('tag-row') || row.isConnected) return;
+    const fresh = modal.querySelector(`form.tag-row[hx-put="${row.getAttribute('hx-put')}"] .flag-btn`);
+    if (fresh && fresh.className !== row.querySelector('.flag-btn')?.className) {
+      anim(fresh.querySelector('.i'), [{ transform: 'scale(.8)' }, { transform: 'scale(1.12)', offset: 0.6 }, { transform: 'scale(1)' }], 200);
+    }
   });
 
   // Open a note card (but not when its pin button was clicked). Done here rather
@@ -253,6 +386,10 @@
   // Clicking outside the popup saves, like Keep. Escape discards.
   modal.addEventListener('click', (e) => {
     if (e.target !== modal) return;
+    if (modal.querySelector('.tags-sheet')) {
+      closeModal();
+      return;
+    }
     const form = modal.querySelector('form');
     if (form && form.checkValidity()) form.requestSubmit();
     else closeModal();

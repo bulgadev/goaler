@@ -47,6 +47,7 @@ type Goal struct {
 	Title     string
 	Kind      Kind
 	Points    int
+	TagID     int64 // flag (tags.go), 0 = none
 	CreatedAt time.Time
 
 	// Derived for the current period.
@@ -149,7 +150,7 @@ func (u *UserStore) Goal(id int64) (*Goal, error) {
 		return nil, err
 	}
 	g, err := u.scanGoal(u.s.db.QueryRow(
-		`SELECT id, title, kind, points, created_at FROM goals WHERE id=? AND user_id=?`,
+		`SELECT id, title, kind, points, COALESCE(tag_id, 0), created_at FROM goals WHERE id=? AND user_id=?`,
 		id, u.userID,
 	))
 	if errors.Is(err, sql.ErrNoRows) {
@@ -169,7 +170,7 @@ func (u *UserStore) scanGoal(sc interface{ Scan(...any) error }) (*Goal, error) 
 	g := &Goal{}
 	var created int64
 	var title string
-	if err := sc.Scan(&g.ID, &title, &g.Kind, &g.Points, &created); err != nil {
+	if err := sc.Scan(&g.ID, &title, &g.Kind, &g.Points, &g.TagID, &created); err != nil {
 		return nil, err
 	}
 	var err error
@@ -203,7 +204,7 @@ func (u *UserStore) Goals() ([]*Goal, error) {
 		return nil, err
 	}
 	rows, err := u.s.db.Query(
-		`SELECT id, title, kind, points, created_at FROM goals WHERE user_id=? ORDER BY id DESC`,
+		`SELECT id, title, kind, points, COALESCE(tag_id, 0), created_at FROM goals WHERE user_id=? ORDER BY id DESC`,
 		u.userID,
 	)
 	if err != nil {

@@ -1,7 +1,7 @@
-// Package store persists users, sessions, goals, completions, notes, folders,
+// Package store persists users, sessions, goals, goal flags, completions, notes, folders,
 // docs, calendar events, and per-user settings in SQLite.
 //
-// Personal content (goal titles, sticky notes, folder names, docs, events, email) is
+// Personal content (goal titles, flag names, sticky notes, folder names, docs, events, email) is
 // encrypted at rest with the owning user's data key (DEK); see crypt.go and
 // SECURITY.md. Content is only reachable through a UserStore built with that
 // key (ForUser). Plaintext metadata that the server needs without the key,
@@ -78,6 +78,15 @@ CREATE TABLE IF NOT EXISTS goals (
 	points     INTEGER NOT NULL DEFAULT 10,
 	created_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS tags (
+	id         INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	name       TEXT    NOT NULL DEFAULT '',
+	color      TEXT    NOT NULL DEFAULT 'red',
+	hidden     INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_tags_user ON tags(user_id, id);
 CREATE TABLE IF NOT EXISTS completions (
 	id           INTEGER PRIMARY KEY AUTOINCREMENT,
 	goal_id      INTEGER NOT NULL REFERENCES goals(id) ON DELETE CASCADE,
@@ -357,7 +366,19 @@ func migrate(db *sql.DB) error {
 		}
 	}
 
+	// Goal flags (tags.go): at most one per goal, cleared when the flag is deleted.
+	hasGoalTag, err := tableHasColumn(db, "goals", "tag_id")
+	if err != nil {
+		return err
+	}
+	if !hasGoalTag {
+		if _, err := db.Exec(`ALTER TABLE goals ADD COLUMN tag_id INTEGER REFERENCES tags(id) ON DELETE SET NULL`); err != nil {
+			return fmt.Errorf("add goals.tag_id: %w", err)
+		}
+	}
+
 	indexes := []string{
+		`CREATE INDEX IF NOT EXISTS idx_goals_tag ON goals(tag_id)`,
 		`CREATE INDEX IF NOT EXISTS idx_goals_user ON goals(user_id, id)`,
 		`CREATE INDEX IF NOT EXISTS idx_notes_user ON notes(user_id, pinned, updated_at)`,
 		`CREATE INDEX IF NOT EXISTS idx_folders_user ON folders(user_id, parent_id)`,
