@@ -39,6 +39,7 @@ var (
 	cDangerSoft = rgb(0xfce8e6)
 	cLink       = rgb(0x1a73e8)
 	cMark       = rgb(0xfff59d)
+	cSpoiler    = rgb(0xdadce0)
 	cSidebar    = rgb(0xfafafa)
 	cPlace      = rgb(0xbdc1c6)
 	cPage       = rgb(0xf8f9fa)

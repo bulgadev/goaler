@@ -162,6 +162,7 @@ func sampleDoc() *api.Doc {
 			{Type: "h2", Text: "Numbers"},
 			{Type: "number", Text: "Signups up 20%"},
 			{Type: "number", Text: "Churn under 3%", Spans: []api.Span{{Start: 0, End: 5, Mark: true}}},
+			{Type: "p", Text: "Capital of France? Paris, on the Seine.", Spans: []api.Span{{Start: 19, End: 39, Spoiler: true}}},
 			{Type: "quote", Text: "Make it work, make it right, make it fast."},
 			{Type: "code", Text: "go build -tags novulkan ./desktop\n./goaler"},
 			{Type: "hr"},

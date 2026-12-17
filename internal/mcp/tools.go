@@ -125,7 +125,7 @@ func toFolderOut(f *store.Folder) folderOut {
 }
 
 func toDocSummaryOut(d *store.Doc) docSummaryOut {
-	preview := store.PlainText(d.Content)
+	preview := store.PreviewText(d.Content)
 	if len(preview) > 160 {
 		preview = preview[:160] + "…"
 	}
@@ -632,7 +632,7 @@ func (svc *Service) registerWriteTools(s *sdkmcp.Server) {
 	// -- Docs --
 	type createDocIn struct {
 		Title    string `json:"title" jsonschema:"Document title."`
-		Markdown string `json:"markdown,omitempty" jsonschema:"Document body in Markdown."`
+		Markdown string `json:"markdown,omitempty" jsonschema:"Document body in Markdown. ||text|| hides text as a spoiler."`
 		FolderID *int64 `json:"folder_id,omitempty" jsonschema:"Optional folder ID (omit or 0 for root)."`
 	}
 	sdkmcp.AddTool(s, &sdkmcp.Tool{
@@ -658,7 +658,7 @@ func (svc *Service) registerWriteTools(s *sdkmcp.Server) {
 	type updateDocIn struct {
 		ID          int64   `json:"id" jsonschema:"Document ID."`
 		Title       *string `json:"title,omitempty" jsonschema:"New document title (optional; keeps existing if omitted)."`
-		Markdown    *string `json:"markdown,omitempty" jsonschema:"New document body in Markdown (optional; keeps existing if omitted)."`
+		Markdown    *string `json:"markdown,omitempty" jsonschema:"New document body in Markdown (optional; keeps existing if omitted). ||text|| hides text as a spoiler."`
 		BaseVersion *int64  `json:"base_version,omitempty" jsonschema:"Optional optimistic-concurrency version from get_doc; fails with conflict if the doc changed elsewhere."`
 	}
 	sdkmcp.AddTool(s, &sdkmcp.Tool{

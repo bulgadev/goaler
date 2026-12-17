@@ -254,6 +254,9 @@ templ DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) {
 					<button type="button" class="tb-btn" data-action="code" aria-label="Inline code" title="Inline code" aria-pressed="false">
 						@icon("code")
 					</button>
+					<button type="button" class="tb-btn" data-action="spoiler" aria-label="Spoiler" title="Spoiler (Ctrl+Shift+H)" aria-pressed="false">
+						@icon("eye-off")
+					</button>
 				</div>
 				</div>
 				<span class="grow"></span>

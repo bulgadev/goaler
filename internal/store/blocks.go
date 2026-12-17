@@ -35,6 +35,7 @@ type Span struct {
 	Strike    bool   `json:"s,omitempty"`
 	Code      bool   `json:"code,omitempty"`
 	Mark      bool   `json:"mark,omitempty"`
+	Spoiler   bool   `json:"spoiler,omitempty"` // hidden until revealed
 	Href      string `json:"href,omitempty"`
 	Size      int    `json:"size,omitempty"` // font size in px, 0 = default
 }
@@ -57,21 +58,21 @@ var ErrDocTooLarge = fmt.Errorf("note too large")
 
 // style is the inline formatting in effect while walking HTML.
 type style struct {
-	b, i, u, s, code, mark bool
-	href                   string
-	size                   int
+	b, i, u, s, code, mark, spoiler bool
+	href                            string
+	size                            int
 }
 
 func (st style) zero() bool { return st == style{} }
 
 func (st style) span(start, end int) Span {
 	return Span{Start: start, End: end, Bold: st.b, Italic: st.i, Underline: st.u, Strike: st.s,
-		Code: st.code, Mark: st.mark, Href: st.href, Size: st.size}
+		Code: st.code, Mark: st.mark, Spoiler: st.spoiler, Href: st.href, Size: st.size}
 }
 
 func (sp Span) style() style {
 	return style{b: sp.Bold, i: sp.Italic, u: sp.Underline, s: sp.Strike, code: sp.Code,
-		mark: sp.Mark, href: sp.Href, size: sp.Size}
+		mark: sp.Mark, spoiler: sp.Spoiler, href: sp.Href, size: sp.Size}
 }
 
 // ---- HTML -> blocks ----
@@ -283,9 +284,13 @@ func (c *converter) walk(n *xhtml.Node) {
 		if m := fontSizeRe.FindStringSubmatch(attr(n, "style")); len(m) == 2 {
 			fmt.Sscan(m[1], &size)
 		}
+		spoiler := isSpoiler(n)
 		c.withStyle(n, func(s *style) {
 			if size > 0 {
 				s.size = size
+			}
+			if spoiler {
+				s.spoiler = true
 			}
 		})
 
@@ -659,6 +664,7 @@ func mergeStyle(a, b style) style {
 	a.s = a.s || b.s
 	a.code = a.code || b.code
 	a.mark = a.mark || b.mark
+	a.spoiler = a.spoiler || b.spoiler
 	if b.href != "" {
 		a.href = b.href
 	}
@@ -679,6 +685,9 @@ func writeRun(b *strings.Builder, text string, st style) {
 	}
 	if st.size != 0 {
 		push(fmt.Sprintf(`<span style="font-size:%dpx">`, st.size), "</span>")
+	}
+	if st.spoiler {
+		push(`<span class="spoiler">`, "</span>")
 	}
 	if st.b {
 		push("<b>", "</b>")

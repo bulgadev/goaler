@@ -474,6 +474,48 @@ type paintOpts struct {
 	clipTop    float32 // paint only lines within [clipTop, clipBottom)
 	clipBottom float32
 	links      bool // links in link color
+	// A spoiler touching runes [showA, showB] is drawn; any other is a flat
+	// bar. showA < 0: none shown (the caret is elsewhere).
+	showA, showB int
+}
+
+// hiddenRunes marks the runes of each spoiler the options leave hidden, or
+// returns nil when the paragraph has none.
+func (p *rpara) hiddenRunes(o paintOpts) []bool {
+	var hid []bool
+	for li := range p.lines {
+		for _, f := range p.lines[li].frags {
+			if !f.st.Spoiler {
+				continue
+			}
+			if hid == nil {
+				hid = make([]bool, p.n+1)
+			}
+			for k := f.a; k < f.b && k < p.n; k++ {
+				hid[k] = true
+			}
+		}
+	}
+	if hid == nil {
+		return nil
+	}
+	for a := 0; a < p.n; {
+		if !hid[a] {
+			a++
+			continue
+		}
+		b := a
+		for b < p.n && hid[b] {
+			b++
+		}
+		if o.showA >= 0 && o.showA <= b && o.showB >= a {
+			for k := a; k < b; k++ {
+				hid[k] = false
+			}
+		}
+		a = b
+	}
+	return hid
 }
 
 func (p *rpara) paint(gtx C, o paintOpts) {
@@ -481,6 +523,8 @@ func (p *rpara) paint(gtx C, o paintOpts) {
 		o.clipBottom = 1 << 30
 	}
 	codeBg := cHover
+	hidden := p.hiddenRunes(o)
+	isHidden := func(f rfrag) bool { return hidden != nil && f.a < len(hidden) && hidden[f.a] }
 	for li := range p.lines {
 		l := &p.lines[li]
 		if l.top+l.h < o.clipTop || l.top > o.clipBottom {
@@ -499,6 +543,17 @@ func (p *rpara) paint(gtx C, o paintOpts) {
 			}
 		}
 		for _, f := range l.frags {
+			if f.st.Spoiler {
+				bg := cHover
+				if isHidden(f) {
+					bg = cSpoiler
+				}
+				r := image.Rect(int(f.x), int(l.base-f.asc), int(math.Ceil(float64(f.x+f.w))), int(math.Ceil(float64(l.base+f.desc))))
+				rrect(gtx, r, gtx.Dp(3), bg)
+				if isHidden(f) {
+					continue
+				}
+			}
 			if f.st.Mark {
 				fillF(gtx, f.x, l.base-f.asc, f.x+f.w, l.base+f.desc, cMark)
 			}
@@ -509,6 +564,9 @@ func (p *rpara) paint(gtx C, o paintOpts) {
 			}
 		}
 		for _, f := range l.frags {
+			if isHidden(f) {
+				continue
+			}
 			col := p.ps.Color
 			if f.st.Href != "" && o.links {
 				col = cLink

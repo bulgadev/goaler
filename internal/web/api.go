@@ -297,7 +297,7 @@ func toAPINote(n *store.Note) apiNote {
 }
 
 func toAPIDocSummary(d *store.Doc) apiDocSummary {
-	snippet := []rune(store.PlainText(d.Content))
+	snippet := []rune(store.PreviewText(d.Content))
 	if len(snippet) > 140 {
 		snippet = snippet[:140]
 	}

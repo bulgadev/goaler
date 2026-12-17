@@ -11,12 +11,13 @@ import (
 )
 
 var mdParser = goldmark.New(
-	goldmark.WithExtensions(extension.Strikethrough),
+	goldmark.WithExtensions(extension.Strikethrough, spoilerExt{}),
 )
 
-// MarkdownToHTML converts CommonMark + GFM strikethrough Markdown into Goaler's
-// sanitized rich-text HTML. Raw HTML inside the Markdown is escaped by goldmark
-// and the rendered output is passed through store.SanitizeHTML.
+// MarkdownToHTML converts CommonMark + GFM strikethrough + ||spoiler||
+// Markdown into Goaler's sanitized rich-text HTML. Raw HTML inside the
+// Markdown is escaped by goldmark and the rendered output is passed through
+// store.SanitizeHTML.
 func MarkdownToHTML(md string) (string, error) {
 	md = strings.ReplaceAll(md, "\r\n", "\n")
 	if strings.TrimSpace(md) == "" {

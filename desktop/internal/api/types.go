@@ -117,6 +117,7 @@ type Span struct {
 	Strike    bool   `json:"s,omitempty"`
 	Code      bool   `json:"code,omitempty"`
 	Mark      bool   `json:"mark,omitempty"`
+	Spoiler   bool   `json:"spoiler,omitempty"` // hidden until revealed
 	Href      string `json:"href,omitempty"`
 	Size      int    `json:"size,omitempty"`
 }

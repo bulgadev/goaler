@@ -21,6 +21,8 @@ data class Style(
     val mark: Boolean = false,
     val href: String = "",
     val size: Int = 0,
+    /** Hidden until the caret is in it (active recall). */
+    val spoiler: Boolean = false,
 ) {
     fun has(a: Attr) = when (a) {
         Attr.B -> b
@@ -28,6 +30,7 @@ data class Style(
         Attr.U -> u
         Attr.S -> s
         Attr.Code -> code
+        Attr.Spoiler -> spoiler
     }
 
     fun with(a: Attr, on: Boolean) = when (a) {
@@ -36,6 +39,7 @@ data class Style(
         Attr.U -> copy(u = on)
         Attr.S -> copy(s = on)
         Attr.Code -> copy(code = on)
+        Attr.Spoiler -> copy(spoiler = on)
     }
 
     companion object {
@@ -43,7 +47,7 @@ data class Style(
     }
 }
 
-enum class Attr { B, I, U, S, Code }
+enum class Attr { B, I, U, S, Code, Spoiler }
 
 val LIST_TYPES = setOf("bullet", "number")
 
@@ -364,6 +368,7 @@ fun stylesFromSpans(text: String, spans: List<Span>, type: String): List<Style> 
                 b = o.b || sp.b, i = o.i || sp.i, u = o.u || sp.u, s = o.s || sp.s,
                 code = o.code || sp.code, mark = o.mark || sp.mark,
                 href = sp.href.ifEmpty { o.href }, size = if (sp.size > 0) sp.size else o.size,
+                spoiler = o.spoiler || sp.spoiler,
             )
         }
     }
@@ -377,7 +382,7 @@ fun spansFromStyles(styles: List<Style>): List<Span> {
         val st = styles[k]
         var e = k + 1
         while (e < styles.size && styles[e] == st) e++
-        if (st != Style.None) out += Span(k, e, st.b, st.i, st.u, st.s, st.code, st.mark, st.href, st.size)
+        if (st != Style.None) out += Span(k, e, st.b, st.i, st.u, st.s, st.code, st.mark, st.href, st.size, st.spoiler)
         k = e
     }
     return out

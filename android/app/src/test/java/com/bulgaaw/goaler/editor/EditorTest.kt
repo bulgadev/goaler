@@ -31,6 +31,16 @@ class EditorTest {
         assertEquals(listOf(Span(0, 3, b = true)), e.snapshot()[0].spans)
     }
 
+    @Test fun spoilerSurvivesLoadAndToggles() {
+        val spans = listOf(Span(4, 9, spoiler = true), Span(9, 13, b = true, spoiler = true))
+        val e = ed(Block("p", "Ans Paris bold", spans = spans))
+        assertEquals(spans, e.snapshot()[0].spans)
+        e.focused = e.blocks[0]
+        e.blocks[0].value = TextFieldValue(SENT + "Ans Paris bold", TextRange(1, 4))
+        e.toggle(Attr.Spoiler)
+        assertEquals(listOf(Span(0, 9, spoiler = true), Span(9, 13, b = true, spoiler = true)), e.snapshot()[0].spans)
+    }
+
     @Test fun typingAfterLinkDoesNotExtendIt() {
         val e = ed(Block("p", "go", spans = listOf(Span(0, 2, href = "https://x.y"))))
         e.type(0, "go!")

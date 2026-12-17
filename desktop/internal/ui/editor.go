@@ -375,6 +375,7 @@ func (e *bodyEditor) keyFilters() []event.Filter {
 	for _, n := range []key.Name{"Z", "V"} {
 		f = append(f, key.Filter{Focus: e, Name: n, Required: key.ModShortcut, Optional: key.ModShift})
 	}
+	f = append(f, key.Filter{Focus: e, Name: "H", Required: key.ModShortcut | key.ModShift})
 	return f
 }
 
@@ -539,6 +540,8 @@ func (e *bodyEditor) command(gtx C, k key.Event) {
 		d.ToggleAttr(doc.AttrI)
 	case "U":
 		d.ToggleAttr(doc.AttrU)
+	case "H":
+		d.ToggleAttr(doc.AttrSpoiler)
 	case "K":
 		e.openLink()
 	case "C", "X":
@@ -822,7 +825,7 @@ func (e *bodyEditor) Layout(gtx C, minH int, placeholder string) D {
 		if bx.marker != "" {
 			e.paintMarker(gtx, bx)
 		}
-		po := paintOpts{selColor: selCol, links: true}
+		po := paintOpts{selColor: selCol, links: true, showA: -1}
 		if d.HasSel() && i >= s.B && i <= en.B {
 			po.selA, po.selB = 0, b.Len()
 			if i == s.B {
@@ -832,6 +835,11 @@ func (e *bodyEditor) Layout(gtx C, minH int, placeholder string) D {
 				po.selB = en.O
 			}
 			po.selNL = i < en.B
+			if e.focused {
+				po.showA, po.showB = po.selA, po.selB
+			}
+		} else if e.focused && d.Caret.B == i {
+			po.showA, po.showB = d.Caret.O, d.Caret.O
 		}
 		po.clipTop, po.clipBottom = visTop-float32(bx.y), visBottom-float32(bx.y)
 		t := op.Offset(image.Pt(bx.x, bx.y)).Push(gtx.Ops)

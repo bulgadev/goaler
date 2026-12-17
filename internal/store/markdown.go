@@ -218,8 +218,17 @@ func renderMD(b *strings.Builder, n *html.Node, ctx mdCtx) {
 				b.WriteByte('\n')
 			}
 
+		case atom.Span:
+			if isSpoiler(n) {
+				wrapInline(b, renderChildrenMD(n, ctx), "||")
+				return
+			}
+			for c := n.FirstChild; c != nil; c = c.NextSibling {
+				renderMD(b, c, ctx)
+			}
+
 		default:
-			// span (including font-size), u, mark, unknown wrappers: emit clean children.
+			// font-size span, u, mark, unknown wrappers: emit clean children.
 			for c := n.FirstChild; c != nil; c = c.NextSibling {
 				renderMD(b, c, ctx)
 			}

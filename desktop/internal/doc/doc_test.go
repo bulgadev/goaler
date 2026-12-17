@@ -394,3 +394,25 @@ func TestSetSize(t *testing.T) {
 		t.Fatal("undo")
 	}
 }
+
+func TestSpoilerRoundTripAndMarkdown(t *testing.T) {
+	in := []api.Block{{Type: "p", Text: "Capital: Paris, big one", Spans: []api.Span{
+		{Start: 9, End: 14, Spoiler: true},
+		{Start: 16, End: 19, Bold: true, Spoiler: true},
+		{Start: 19, End: 23, Spoiler: true},
+	}}}
+	d := New(in)
+	if got := d.Snapshot(); !reflect.DeepEqual(got, in) {
+		t.Fatalf("round trip\n got %+v\nwant %+v", got, in)
+	}
+	got := Markdown("", d.Blocks)
+	want := "Capital: ||Paris||, ||**big** one||\n"
+	if got != want {
+		t.Fatalf("markdown %q, want %q", got, want)
+	}
+	d.Select(Pos{0, 0}, Pos{0, 7})
+	d.ToggleAttr(AttrSpoiler)
+	if !d.AttrActive(AttrSpoiler) {
+		t.Fatal("toggle spoiler")
+	}
+}

@@ -109,11 +109,32 @@ type mdStyle struct {
 }
 
 // inlineMD writes a block's text with **bold**, *italic*, ~~strike~~,
-// `code` and [links](href).
+// `code`, [links](href) and ||spoilers||. A spoiler wraps whole runs, so
+// formatting inside one stays inside its pipes.
 func inlineMD(bl *Block) string {
 	var out strings.Builder
 	n := bl.Len()
 	for i := 0; i < n; {
+		j := i + 1
+		for j < n && bl.Styles[j].Spoiler == bl.Styles[i].Spoiler {
+			j++
+		}
+		s := runsMD(bl, i, j)
+		if bl.Styles[i].Spoiler && strings.TrimSpace(s) != "" {
+			lead := s[:len(s)-len(strings.TrimLeft(s, " \t"))]
+			trail := s[len(strings.TrimRight(s, " \t")):]
+			s = lead + "||" + strings.TrimSpace(s) + "||" + trail
+		}
+		out.WriteString(s)
+		i = j
+	}
+	return out.String()
+}
+
+// runsMD writes runes [from, to) of a block as Markdown runs.
+func runsMD(bl *Block, from, n int) string {
+	var out strings.Builder
+	for i := from; i < n; {
 		st := bl.Styles[i]
 		key := mdStyle{st.B, st.I, st.S, st.Code, st.Href}
 		j := i + 1

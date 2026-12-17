@@ -9,6 +9,7 @@
     'MATH', 'NOSCRIPT', 'TEMPLATE', 'HEAD', 'TITLE',
   ]);
   const COLLAPSE_KEY = 'goaler_collapsed_folders';
+  const SPOILER = 'SPAN.spoiler';
 
   let currentDocId = null;
   // Last saved version per note; saves only apply over it (409 otherwise).
@@ -131,9 +132,31 @@
       tSpan.classList.toggle('untitled', !val);
     }
     if (pSpan && bodyEl) {
-      const plain = bodyEl.innerText.replace(/\u200B/g, '').replace(/\s+/g, ' ').trim();
+      const plain = previewText(bodyEl);
       pSpan.textContent = plain.length > 72 ? plain.slice(0, 72) + '…' : plain;
     }
+  }
+
+  // previewText mirrors the server's PreviewText: block text joined by spaces,
+  // each spoiler shown as [...] so the list never gives an answer away.
+  const PREVIEW_BREAKS = new Set(['P', 'DIV', 'BR', 'H1', 'H2', 'H3', 'LI', 'BLOCKQUOTE', 'PRE', 'HR']);
+  function previewText(root) {
+    let out = '';
+    const walk = (n) => {
+      if (n.nodeType === Node.TEXT_NODE) {
+        out += n.textContent;
+        return;
+      }
+      if (n.nodeType !== Node.ELEMENT_NODE) return;
+      if (n.matches(SPOILER)) {
+        out += '[...]';
+        return;
+      }
+      if (PREVIEW_BREAKS.has(n.tagName)) out += ' ';
+      for (const c of n.childNodes) walk(c);
+    };
+    for (const c of root.childNodes) walk(c);
+    return out.replace(/\u200B/g, '').replace(/\s+/g, ' ').trim();
   }
 
   function payloadForCurrent() {
@@ -487,6 +510,10 @@
     if (codeBtn) {
       codeBtn.setAttribute('aria-pressed', String(Boolean(anchor && closestInBody(anchor, 'CODE'))));
     }
+    const spoilerBtn = pane.querySelector('[data-action="spoiler"]');
+    if (spoilerBtn) {
+      spoilerBtn.setAttribute('aria-pressed', String(Boolean(anchor && closestInBody(anchor, SPOILER))));
+    }
 
     const sizeInput = getSizeInput();
     if (sizeInput && document.activeElement !== sizeInput && anchor) {
@@ -576,12 +603,33 @@
 
   const BLOCK_SELECTOR = 'P, DIV, H1, H2, H3, LI, BLOCKQUOTE, PRE';
 
-  function wrapChildrenWithFontSize(container, px) {
-    const span = document.createElement('span');
-    span.dataset.fsSel = '1';
-    span.style.fontSize = `${px}px`;
-    while (container.firstChild) span.appendChild(container.firstChild);
-    container.appendChild(span);
+  // wrapInlineRuns wraps the inline content of a cloned selection in spans
+  // from makeSpan: all of it when the selection sits inside one block, else
+  // the contents of each innermost block plus any bare inline nodes beside
+  // them (a span may not wrap a block).
+  function wrapInlineRuns(temp, makeSpan) {
+    const wrapChildren = (container) => {
+      const span = makeSpan();
+      while (container.firstChild) span.appendChild(container.firstChild);
+      container.appendChild(span);
+    };
+    const blocks = [...temp.querySelectorAll(BLOCK_SELECTOR)];
+    if (blocks.length === 0) {
+      wrapChildren(temp);
+      return;
+    }
+    for (const blk of blocks) {
+      if (!blk.querySelector(BLOCK_SELECTOR)) wrapChildren(blk);
+    }
+    for (const node of [...temp.childNodes]) {
+      const bareText = node.nodeType === Node.TEXT_NODE && node.textContent !== '';
+      const bareInline = node.nodeType === Node.ELEMENT_NODE && !node.matches(BLOCK_SELECTOR) && !node.querySelector(BLOCK_SELECTOR);
+      if (bareText || bareInline) {
+        const span = makeSpan();
+        node.replaceWith(span);
+        span.appendChild(node);
+      }
+    }
   }
 
   function applyFontSize(rawPx) {
@@ -633,33 +681,12 @@
     const temp = document.createElement('div');
     temp.appendChild(range.cloneContents());
     unwrapNestedFontSizes(temp);
-
-    const blocks = [...temp.querySelectorAll(BLOCK_SELECTOR)];
-    if (blocks.length === 0) {
-      wrapChildrenWithFontSize(temp, px);
-    } else {
-      for (const blk of blocks) {
-        if (!blk.querySelector(BLOCK_SELECTOR)) {
-          wrapChildrenWithFontSize(blk, px);
-        }
-      }
-      // Wrap any bare inline nodes sitting directly at top level beside blocks.
-      for (const node of [...temp.childNodes]) {
-        if (node.nodeType === Node.TEXT_NODE && node.textContent !== '') {
-          const span = document.createElement('span');
-          span.dataset.fsSel = '1';
-          span.style.fontSize = `${px}px`;
-          node.replaceWith(span);
-          span.appendChild(node);
-        } else if (node.nodeType === Node.ELEMENT_NODE && !node.matches(BLOCK_SELECTOR) && !node.querySelector(BLOCK_SELECTOR)) {
-          const span = document.createElement('span');
-          span.dataset.fsSel = '1';
-          span.style.fontSize = `${px}px`;
-          node.replaceWith(span);
-          span.appendChild(node);
-        }
-      }
-    }
+    wrapInlineRuns(temp, () => {
+      const span = document.createElement('span');
+      span.dataset.fsSel = '1';
+      span.style.fontSize = `${px}px`;
+      return span;
+    });
 
     document.execCommand('insertHTML', false, temp.innerHTML);
     const spans = [...body.querySelectorAll('span[data-fs-sel="1"]')];
@@ -668,6 +695,228 @@
       const nr = document.createRange();
       nr.setStartBefore(spans[0]);
       nr.setEndAfter(spans[spans.length - 1]);
+      sel.removeAllRanges();
+      sel.addRange(nr);
+    }
+    saveRange();
+    updateToolbarState();
+    scheduleSave();
+  }
+
+  // ---- spoilers ----
+  // A <span class="spoiler"> hides its text until it is clicked or the caret
+  // moves into it; a plain click on a shown spoiler hides it again, and Esc
+  // hides them all. data-shown is view state only: the server drops it on
+  // save, so a note always opens with its spoilers hidden.
+  let spoilerDown = null; // { el, wasShown, x, y } from the last pointerdown
+
+  const isShown = (el) => el.hasAttribute('data-shown');
+  function setShown(el, on) {
+    if (on) el.setAttribute('data-shown', '');
+    else el.removeAttribute('data-shown');
+  }
+
+  // The caret strictly inside a spoiler shows it. Sitting at either edge does
+  // not, so clicking just past a hidden answer leaves it hidden.
+  function showSpoilerAtCaret() {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !sel.isCollapsed || !selectionInsideBody()) return;
+    const sp = closestInBody(sel.anchorNode, SPOILER);
+    if (!sp || isShown(sp)) return;
+    const before = document.createRange();
+    before.selectNodeContents(sp);
+    before.setEnd(sel.anchorNode, sel.anchorOffset);
+    const at = before.toString().replace(/\u200B/g, '').length;
+    const len = sp.textContent.replace(/\u200B/g, '').length;
+    if (at > 0 && at < len) setShown(sp, true);
+  }
+
+  function hideAllSpoilers() {
+    const body = getBody();
+    if (!body) return false;
+    const shown = body.querySelectorAll(`${SPOILER}[data-shown]`);
+    shown.forEach((sp) => setShown(sp, false));
+    return shown.length > 0;
+  }
+
+  function onSpoilerPointerDown(e) {
+    const sp = e.target.closest?.(SPOILER);
+    spoilerDown = sp && getBody()?.contains(sp)
+      ? { el: sp, wasShown: isShown(sp), x: e.clientX, y: e.clientY }
+      : null;
+  }
+
+  function onSpoilerClick(e) {
+    const down = spoilerDown;
+    spoilerDown = null;
+    const sp = e.target.closest?.(SPOILER);
+    if (!down || sp !== down.el) return;
+    if (!down.wasShown) {
+      setShown(sp, true);
+      return;
+    }
+    // A drag (selecting text to edit it) is not a hide.
+    const sel = window.getSelection();
+    const moved = Math.abs(e.clientX - down.x) > 4 || Math.abs(e.clientY - down.y) > 4;
+    if (moved || (sel && !sel.isCollapsed)) return;
+    setShown(sp, false);
+    // Leave no caret behind in hidden text, where typing would vanish.
+    sel?.removeAllRanges();
+    lastRange = null;
+    updateToolbarState();
+  }
+
+  // wrapRangeInSpoilers wraps every run of inline nodes the range fully covers
+  // in its own spoiler span, one or more per block, and returns the spans.
+  function wrapRangeInSpoilers(range) {
+    let sc = range.startContainer, so = range.startOffset;
+    let ec = range.endContainer, eo = range.endOffset;
+    if (ec.nodeType === Node.TEXT_NODE && eo < ec.length) ec.splitText(eo);
+    if (sc.nodeType === Node.TEXT_NODE && so > 0) {
+      const tail = sc.splitText(so);
+      if (ec === sc) ec = tail;
+      sc = tail;
+      so = 0;
+    }
+    const r = document.createRange();
+    if (sc.nodeType === Node.TEXT_NODE) r.setStartBefore(sc); else r.setStart(sc, so);
+    if (ec.nodeType === Node.TEXT_NODE) r.setEndAfter(ec); else r.setEnd(ec, eo);
+
+    const inside = (n) => {
+      const nr = document.createRange();
+      nr.selectNode(n);
+      return r.compareBoundaryPoints(Range.START_TO_START, nr) <= 0 && r.compareBoundaryPoints(Range.END_TO_END, nr) >= 0;
+    };
+    const isInline = (n) => n.nodeType === Node.TEXT_NODE
+      || (n.nodeType === Node.ELEMENT_NODE && !n.matches(BLOCK_SELECTOR) && !n.querySelector(BLOCK_SELECTOR) && n.tagName !== 'BR');
+    const picked = [];
+    const walker = document.createTreeWalker(r.commonAncestorContainer.nodeType === Node.TEXT_NODE ? r.commonAncestorContainer.parentNode : r.commonAncestorContainer, NodeFilter.SHOW_ALL);
+    for (let n = walker.currentNode; n; n = walker.nextNode()) {
+      if (!r.intersectsNode(n) || !isInline(n) || !inside(n)) continue;
+      const parent = n.parentNode;
+      if (parent && isInline(parent) && inside(parent)) continue; // its parent is picked
+      picked.push(n);
+    }
+    // Group neighbouring siblings into runs; whitespace-only runs between
+    // blocks are not content.
+    const runs = [];
+    for (const n of picked) {
+      const run = runs[runs.length - 1];
+      if (run && run[run.length - 1].nextSibling === n) run.push(n);
+      else runs.push([n]);
+    }
+    const spans = [];
+    for (const run of runs) {
+      if (!run.some((n) => n.textContent.replace(/\u200B/g, '').trim() !== '')) continue;
+      for (const n of run) {
+        if (n.nodeType === Node.ELEMENT_NODE) n.querySelectorAll(SPOILER).forEach((x) => x.replaceWith(...x.childNodes));
+      }
+      const span = document.createElement('span');
+      span.className = 'spoiler';
+      run[0].before(span);
+      span.append(...run.map((n) => (n.nodeType === Node.ELEMENT_NODE && n.matches(SPOILER) ? [...n.childNodes] : [n])).flat());
+      run.forEach((n) => { if (n.nodeType === Node.ELEMENT_NODE && n.matches(SPOILER)) n.remove(); });
+      spans.push(span);
+    }
+    return spans;
+  }
+
+  // Reviewing on a phone: a tap on a spoiler while the note isn't being edited
+  // flips it without focusing the editor, so the keyboard stays down.
+  let spoilerTouch = null; // { x, y } of the touch that began on a spoiler
+  function onSpoilerTouchStart(e) {
+    const t = e.touches[0];
+    spoilerTouch = e.touches.length === 1 && e.target.closest?.(SPOILER) ? { x: t.clientX, y: t.clientY } : null;
+  }
+  function onSpoilerTouchEnd(e) {
+    const start = spoilerTouch;
+    spoilerTouch = null;
+    const body = getBody();
+    const sp = e.target.closest?.(SPOILER);
+    if (!start || !sp || !body || document.activeElement === body) return;
+    const t = e.changedTouches[0];
+    if (Math.abs(t.clientX - start.x) > 10 || Math.abs(t.clientY - start.y) > 10) return; // a scroll
+    e.preventDefault();
+    spoilerDown = null;
+    setShown(sp, !isShown(sp));
+  }
+
+  // toggleSpoiler unwraps the spoiler around the selection, or wraps the
+  // selection in one. With no selection it starts an empty spoiler to type in.
+  function toggleSpoiler() {
+    const body = getBody();
+    if (!body || !restoreRange()) return;
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0) return;
+    let range = sel.getRangeAt(0);
+
+    const existing = closestInBody(range.startContainer, SPOILER) || closestInBody(range.endContainer, SPOILER);
+    if (existing) {
+      // Unwrapped in the DOM: Chrome's insertHTML over a whole span refills
+      // the span instead of replacing it.
+      const kids = [...existing.childNodes];
+      existing.replaceWith(...kids);
+      if (kids.length > 0) {
+        const r = document.createRange();
+        r.setStartBefore(kids[0]);
+        r.setEndAfter(kids[kids.length - 1]);
+        sel.removeAllRanges();
+        sel.addRange(r);
+      }
+      saveRange();
+      updateToolbarState();
+      scheduleSave();
+      return;
+    }
+
+    if (range.collapsed) {
+      document.execCommand('insertHTML', false, '<span class="spoiler" data-shown="" data-sp-sel="1">&#8203;</span>');
+      const sp = body.querySelector('span[data-sp-sel="1"]');
+      if (sp) {
+        sp.removeAttribute('data-sp-sel');
+        const nr = document.createRange();
+        nr.selectNodeContents(sp);
+        nr.collapse(false);
+        sel.removeAllRanges();
+        sel.addRange(nr);
+      }
+      saveRange();
+      updateToolbarState();
+      return;
+    }
+
+    let spans;
+    if (closestInBody(range.startContainer, BLOCK_SELECTOR) === closestInBody(range.endContainer, BLOCK_SELECTOR)) {
+      // Inside one block insertHTML keeps the class and native undo.
+      const temp = document.createElement('div');
+      temp.appendChild(range.cloneContents());
+      for (const inner of [...temp.querySelectorAll(SPOILER)]) inner.replaceWith(...inner.childNodes);
+      wrapInlineRuns(temp, () => {
+        const span = document.createElement('span');
+        span.className = 'spoiler';
+        span.dataset.spSel = '1';
+        return span;
+      });
+      document.execCommand('insertHTML', false, temp.innerHTML);
+      spans = [...body.querySelectorAll('span[data-sp-sel="1"]')];
+      for (const sp of spans) sp.removeAttribute('data-sp-sel');
+    } else {
+      // Across blocks Chrome's insertHTML swaps the class for inline styles,
+      // so wrap each block's share of the selection in the DOM instead.
+      spans = wrapRangeInSpoilers(range);
+    }
+    const last = spans[spans.length - 1];
+    if (last) {
+      // Park the caret just past the new spoiler, outside it, so it hides
+      // at once and further typing stays visible.
+      let after = last.nextSibling;
+      if (!after || after.nodeType !== Node.TEXT_NODE) {
+        after = document.createTextNode('\u200B');
+        last.after(after);
+      }
+      const nr = document.createRange();
+      nr.setStart(after, after.textContent.startsWith('\u200B') ? 1 : 0);
+      nr.collapse(true);
       sel.removeAllRanges();
       sel.addRange(nr);
     }
@@ -694,6 +943,7 @@
     }
 
     const out = doc.createElement(tag.toLowerCase());
+    if (tag === 'SPAN' && node.classList.contains('spoiler')) out.className = 'spoiler';
     if (tag === 'SPAN' && node.style?.fontSize) {
       const m = /^(\d{1,3})(?:\.\d+)?px$/i.exec(node.style.fontSize.trim());
       if (m) out.style.fontSize = `${clampSize(Number(m[1]))}px`;
@@ -822,6 +1072,8 @@
       html = `<code>${escapeHTML(match[1])}</code>&#8203;`;
     } else if ((match = /\*\*([^*\n]+)\*\*$/.exec(raw)) && match[1].trim() !== '' && (match.index === 0 || raw[match.index - 1] !== '*')) {
       html = `<b>${escapeHTML(match[1])}</b>&#8203;`;
+    } else if ((match = /\|\|([^|\n]+)\|\|$/.exec(raw)) && match[1].trim() !== '' && !closestInBody(textNode, SPOILER)) {
+      html = `<span class="spoiler">${escapeHTML(match[1])}</span>&#8203;`;
     } else if ((match = /~~([^~\n]+)~~$/.exec(raw)) && match[1].trim() !== '') {
       html = `<s>${escapeHTML(match[1])}</s>&#8203;`;
     } else if ((match = /\*([^*\s](?:[^*\n]*[^*\s])?)\*$/.exec(raw)) && (match.index === 0 || raw[match.index - 1] !== '*')) {
@@ -943,6 +1195,15 @@
   }
 
   function handleBodyKeydown(e) {
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'h') {
+      e.preventDefault();
+      toggleSpoiler();
+      return;
+    }
+    if (e.key === 'Escape' && hideAllSpoilers()) {
+      e.preventDefault();
+      return;
+    }
     const sel = window.getSelection();
     const pre = sel?.anchorNode ? closestInBody(sel.anchorNode, 'PRE') : null;
     if (pre) {
@@ -1063,11 +1324,20 @@
       bodyEl.addEventListener('input', (e) => {
         if (bodyEl.innerHTML === '<br>') bodyEl.innerHTML = '';
         else tryInlineMarkdown(e);
+        // Text typed into a hidden spoiler (at its edge) shows it.
+        if (e.inputType === 'insertText' || e.inputType === 'insertCompositionText') {
+          const sp = closestInBody(window.getSelection()?.anchorNode, SPOILER);
+          if (sp) setShown(sp, true);
+        }
         scheduleSave();
         updateToolbarState();
       });
       bodyEl.addEventListener('keydown', handleBodyKeydown);
       bodyEl.addEventListener('paste', handlePaste);
+      bodyEl.addEventListener('pointerdown', onSpoilerPointerDown);
+      bodyEl.addEventListener('click', onSpoilerClick);
+      bodyEl.addEventListener('touchstart', onSpoilerTouchStart, { passive: true });
+      bodyEl.addEventListener('touchend', onSpoilerTouchEnd);
       bodyEl.addEventListener('keyup', updateToolbarState);
       bodyEl.addEventListener('mouseup', updateToolbarState);
       bodyEl.addEventListener('focus', updateToolbarState);
@@ -1098,6 +1368,10 @@
         const actionBtn = e.target.closest('[data-action="code"]');
         if (actionBtn) {
           toggleInlineCode();
+          return;
+        }
+        if (e.target.closest('[data-action="spoiler"]')) {
+          toggleSpoiler();
           return;
         }
         const stepBtn = e.target.closest('[data-size-step]');
@@ -1153,7 +1427,9 @@
   // ---- global delegated events ----
 
   document.addEventListener('selectionchange', () => {
-    if (selectionInsideBody()) updateToolbarState();
+    if (!selectionInsideBody()) return;
+    showSpoilerAtCaret();
+    updateToolbarState();
   });
 
   document.addEventListener('keydown', (e) => {

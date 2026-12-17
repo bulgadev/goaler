@@ -96,7 +96,7 @@ A goal can carry one colored flag: the flag button at the bottom of the goal pop
 ### Sticky notes and long-form notes
 
 - The Todo view keeps colored quick notes below the goal checklist. Clicking outside a popup saves it; Escape discards; clearing a note deletes it.
-- The Notes tab (`/docs`) provides a rich-text editor with nested folders, drag-and-drop moving, inline Markdown shortcuts (`**bold**`, `*italic*`, `` `code` ``, `---`), autosave, and `.md` export. HTML is sanitized server-side on save.
+- The Notes tab (`/docs`) provides a rich-text editor with nested folders, drag-and-drop moving, inline Markdown shortcuts (`**bold**`, `*italic*`, `` `code` ``, `||spoiler||`, `---`), spoilers for active recall (hidden until clicked, click again or Esc to hide; Ctrl+Shift+H), autosave, and `.md` export. HTML is sanitized server-side on save.
 
 ### Calendar
 
@@ -120,7 +120,7 @@ Off by default; turn it on in Settings and a Calendar tab appears. It shows a mo
 - Every save first writes a draft, removed once the server has the text, so edits survive crashes and lost connections. Drafts are sent when the app is next online. Goals and sticky notes still need a connection to change.
 - Files (Linux paths): `~/.config/goaler/settings.json` (`0600`: server, session token, passcode verifier, window size, zoom), drafts in `~/.local/share/goaler`, cached server data in `~/.cache/goaler` (safe to delete). `GOALER_DESKTOP_HOME` puts all three under one directory.
 - The passcode is checked by the server, or offline against a salted PBKDF2 verifier in `settings.json`; the unlocked state lives in memory only, so closing the window locks it again.
-- Ctrl+= / Ctrl+- / Ctrl+0 zoom (default from `GOALER_SCALE` or the desktop's text scaling factor), Ctrl+L locks. In the editor: Ctrl+B/I/U, Ctrl+K link, Ctrl+Z / Ctrl+Shift+Z, Ctrl+Shift+V pastes plain text, Ctrl+click opens a link, Markdown shortcuts (`# `, `- `, `1. `, `> `, ```` ``` ````, `---`).
+- Ctrl+= / Ctrl+- / Ctrl+0 zoom (default from `GOALER_SCALE` or the desktop's text scaling factor), Ctrl+L locks. In the editor: Ctrl+B/I/U, Ctrl+Shift+H spoiler, Ctrl+K link, Ctrl+Z / Ctrl+Shift+Z, Ctrl+Shift+V pastes plain text, Ctrl+click opens a link, Markdown shortcuts (`# `, `- `, `1. `, `> `, ```` ``` ````, `---`).
 - Markdown copy and export are generated on the device from what is on screen; export uses the desktop's Save dialog (xdg portal).
 - Upgrading from the old web-view client keeps the server URL, but needs one new sign-in: its session was a browser cookie, which the API does not accept.
 

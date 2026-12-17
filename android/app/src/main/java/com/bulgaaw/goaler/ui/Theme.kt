@@ -22,6 +22,7 @@ object C {
     val danger = Color(0xFFC5221F)
     val link = Color(0xFF1A73E8)
     val mark = Color(0xFFFFF59D)
+    val spoiler = Color(0xFFDADCE0)
 
     val notes = mapOf(
         "default" to Color(0xFFFFFFFF),

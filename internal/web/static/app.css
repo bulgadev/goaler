@@ -784,6 +784,30 @@ a.doc-back { display: none; }
   padding: 0; background: none; font-size: inherit; border-radius: 0;
 }
 .doc-body a { color: #1a73e8; text-decoration: underline; }
+/* Spoiler: a flat grey bar until clicked, then a faint tint so it reads as
+   hidden text. data-shown is view state only and is never saved. */
+.doc-body .spoiler {
+  border-radius: 3px;
+  background: var(--hover);
+  -webkit-box-decoration-break: clone; box-decoration-break: clone;
+  cursor: pointer;
+  transition: background-color .15s var(--ease), color .15s var(--ease);
+}
+.doc-body .spoiler:not([data-shown]) { background: #dadce0; color: transparent; }
+@media (hover: hover) {
+  .doc-body .spoiler:not([data-shown]):hover { background: #c8cbcf; }
+}
+.doc-body .spoiler:not([data-shown]) * {
+  color: transparent; background: transparent; text-decoration-color: transparent;
+}
+.doc-body .spoiler:not([data-shown])::selection,
+.doc-body .spoiler:not([data-shown]) *::selection { color: transparent; background: #c8cbcf; }
+/* Spellcheck squiggles would trace the hidden words. Own rules: a browser
+   without these pseudo-elements drops just them. */
+.doc-body .spoiler:not([data-shown])::spelling-error,
+.doc-body .spoiler:not([data-shown]) *::spelling-error { text-decoration: none; }
+.doc-body .spoiler:not([data-shown])::grammar-error,
+.doc-body .spoiler:not([data-shown]) *::grammar-error { text-decoration: none; }
 .doc-body hr { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
 
 .doc-empty {
@@ -850,7 +874,7 @@ a.doc-back { display: none; }
   .doc-format .tb-sep, .doc-format .tb-size-wrap { display: none; }
   .doc-format .tb-group { display: contents; }
   .doc-format { justify-content: space-between; }
-  .doc-toolbar .doc-format .tb-btn { min-width: 38px; padding: 0 4px; font-size: 16px; }
+  .doc-toolbar .doc-format .tb-btn { flex: 1 1 0; min-width: 32px; padding: 0 4px; font-size: 16px; }
   .doc-canvas { padding: 8px 16px 120px; }
   .doc-title { font-size: 26px; }
   .doc-folder-select { font-size: 16px; }

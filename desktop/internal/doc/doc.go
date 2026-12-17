@@ -43,6 +43,7 @@ func validType(t string) bool {
 // Style is the inline formatting of one character.
 type Style struct {
 	B, I, U, S, Code, Mark bool
+	Spoiler                bool // hidden until the caret is in it
 	Href                   string
 	Size                   int
 }
@@ -58,6 +59,7 @@ const (
 	AttrS
 	AttrCode
 	AttrMark
+	AttrSpoiler
 )
 
 func (s Style) Has(a Attr) bool {
@@ -74,6 +76,8 @@ func (s Style) Has(a Attr) bool {
 		return s.Code
 	case AttrMark:
 		return s.Mark
+	case AttrSpoiler:
+		return s.Spoiler
 	}
 	return false
 }
@@ -92,6 +96,8 @@ func (s Style) With(a Attr, on bool) Style {
 		s.Code = on
 	case AttrMark:
 		s.Mark = on
+	case AttrSpoiler:
+		s.Spoiler = on
 	}
 	return s
 }
@@ -231,7 +237,7 @@ func FromAPI(src []api.Block) []*Block {
 				for k := at(sp.Start); k < at(sp.End) && k < len(text); k++ {
 					o := styles[k]
 					s := Style{B: o.B || sp.Bold, I: o.I || sp.Italic, U: o.U || sp.Underline, S: o.S || sp.Strike,
-						Code: o.Code || sp.Code, Mark: o.Mark || sp.Mark, Href: o.Href, Size: o.Size}
+						Code: o.Code || sp.Code, Mark: o.Mark || sp.Mark, Spoiler: o.Spoiler || sp.Spoiler, Href: o.Href, Size: o.Size}
 					if sp.Href != "" {
 						s.Href = sp.Href
 					}
@@ -285,7 +291,7 @@ func spans(text []rune, styles []Style) []api.Span {
 		}
 		if !st.Zero() {
 			out = append(out, api.Span{Start: off[k], End: off[e], Bold: st.B, Italic: st.I, Underline: st.U,
-				Strike: st.S, Code: st.Code, Mark: st.Mark, Href: st.Href, Size: st.Size})
+				Strike: st.S, Code: st.Code, Mark: st.Mark, Spoiler: st.Spoiler, Href: st.Href, Size: st.Size})
 		}
 		k = e
 	}

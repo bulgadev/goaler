@@ -91,6 +91,7 @@ func TestBlocksRoundTrip(t *testing.T) {
 		"<p>emoji 😀😀 <b>bold 😀</b> ção</p>",
 		"<ol><li></li><li>second</li></ol>",
 		"plain loose text<br>second line",
+		"<p>Capital of France: <span class=\"spoiler\">Paris</span>, <span class=\"spoiler\"><b>big</b> one</span></p>",
 	}
 	for _, in := range inputs {
 		b1 := DocBlocks(in)

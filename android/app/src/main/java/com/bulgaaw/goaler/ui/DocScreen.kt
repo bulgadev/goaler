@@ -417,8 +417,12 @@ private fun spanStyle(st: Style): SpanStyle {
     )
 }
 
-/** Draws inline formatting over the plain field text (offsets shift by the sentinel). */
-private class Formatting(private val styles: List<Style>) : VisualTransformation {
+/**
+ * Draws inline formatting over the plain field text (offsets shift by the
+ * sentinel). A spoiler is a flat grey bar unless [sel], the focused field's
+ * selection in style offsets, touches it.
+ */
+private class Formatting(private val styles: List<Style>, private val sel: TextRange?) : VisualTransformation {
     override fun filter(text: AnnotatedString): TransformedText {
         val b = AnnotatedString.Builder(text)
         var k = 0
@@ -429,11 +433,26 @@ private class Formatting(private val styles: List<Style>) : VisualTransformation
             if (st != Style.None && e + 1 <= text.length) b.addStyle(spanStyle(st), k + 1, e + 1)
             k = e
         }
+        // Added last so a hidden spoiler's colours win over links, marks and code.
+        k = 0
+        while (k < styles.size) {
+            if (!styles[k].spoiler) {
+                k++
+                continue
+            }
+            var e = k + 1
+            while (e < styles.size && styles[e].spoiler) e++
+            val shown = sel != null && sel.min <= e && sel.max >= k
+            val style = if (shown) SpanStyle(background = C.hover)
+            else SpanStyle(color = androidx.compose.ui.graphics.Color.Transparent, background = C.spoiler)
+            if (e + 1 <= text.length) b.addStyle(style, k + 1, e + 1)
+            k = e
+        }
         return TransformedText(b.toAnnotatedString(), OffsetMapping.Identity)
     }
 
-    override fun equals(other: Any?) = other is Formatting && other.styles == styles
-    override fun hashCode() = styles.hashCode()
+    override fun equals(other: Any?) = other is Formatting && other.styles == styles && other.sel == sel
+    override fun hashCode() = 31 * styles.hashCode() + sel.hashCode()
 }
 
 @Composable
@@ -490,7 +509,7 @@ private fun BlockView(editor: Editor, b: EBlock, index: Int) {
             onValueChange = { editor.onValue(b, it) },
             textStyle = blockStyle(b.type),
             cursorBrush = SolidColor(C.ink),
-            visualTransformation = Formatting(b.styles),
+            visualTransformation = Formatting(b.styles, b.sel.takeIf { editor.focused?.key == b.key }),
             keyboardOptions = KeyboardOptions(
                 capitalization = if (b.type == "code") KeyboardCapitalization.None else KeyboardCapitalization.Sentences,
                 autoCorrectEnabled = b.type != "code",
@@ -524,6 +543,7 @@ private fun Toolbar(editor: Editor) {
             }
             TI(Ic.quote, "Quote", b.type == "quote") { editor.toggleType("quote") }
             TI(Ic.code, "Code", b.type == "code") { editor.toggleType("code") }
+            if (inline) TI(Ic.eyeOff, "Spoiler", editor.attrActive(Attr.Spoiler)) { editor.toggle(Attr.Spoiler) }
         }
     }
 }

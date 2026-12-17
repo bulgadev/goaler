@@ -125,6 +125,9 @@ func sanitizeAttrs(n *html.Node) []html.Attribute {
 	var out []html.Attribute
 	switch n.DataAtom {
 	case atom.Span:
+		if isSpoiler(n) {
+			out = append(out, html.Attribute{Key: "class", Val: "spoiler"})
+		}
 		for _, a := range n.Attr {
 			if strings.EqualFold(a.Key, "style") {
 				if m := fontSizeRe.FindStringSubmatch(a.Val); len(m) == 2 {
@@ -158,8 +161,40 @@ func sanitizeAttrs(n *html.Node) []html.Attribute {
 	return out
 }
 
-// PlainText extracts collapsed plain text from HTML for sidebar previews.
+// isSpoiler reports whether n is a <span class="spoiler">: text hidden until
+// the reader reveals it.
+func isSpoiler(n *html.Node) bool {
+	if n.Type != html.ElementNode || n.DataAtom != atom.Span {
+		return false
+	}
+	for _, a := range n.Attr {
+		if strings.EqualFold(a.Key, "class") {
+			for _, c := range strings.Fields(a.Val) {
+				if c == "spoiler" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// SpoilerMask stands in for hidden text in previews.
+const SpoilerMask = "[...]"
+
+// PlainText extracts collapsed plain text from HTML, spoilers included (for
+// search).
 func PlainText(raw string) string {
+	return plainText(raw, false)
+}
+
+// PreviewText is PlainText with each spoiler replaced by SpoilerMask, for
+// note list previews that must not give the answer away.
+func PreviewText(raw string) string {
+	return plainText(raw, true)
+}
+
+func plainText(raw string, maskSpoilers bool) string {
 	if strings.TrimSpace(raw) == "" {
 		return ""
 	}
@@ -176,6 +211,10 @@ func PlainText(raw string) string {
 			b.WriteString(n.Data)
 		case html.ElementNode:
 			if droppedSubtreeTags[n.DataAtom] {
+				return
+			}
+			if maskSpoilers && isSpoiler(n) {
+				b.WriteString(SpoilerMask)
 				return
 			}
 			switch n.DataAtom {

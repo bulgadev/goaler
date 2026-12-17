@@ -57,7 +57,7 @@ func docSnippet(d *store.Doc) string {
 	if d == nil {
 		return ""
 	}
-	plain := store.PlainText(d.Content)
+	plain := store.PreviewText(d.Content)
 	runes := []rune(plain)
 	if len(runes) > 72 {
 		return string(runes[:72]) + "…"

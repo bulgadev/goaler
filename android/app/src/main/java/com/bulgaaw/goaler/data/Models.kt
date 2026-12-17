@@ -135,6 +135,7 @@ data class Span(
     val mark: Boolean = false,
     val href: String = "",
     val size: Int = 0,
+    val spoiler: Boolean = false,
 )
 
 @Serializable

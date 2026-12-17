@@ -782,7 +782,7 @@ type openDoc struct {
 	focusTitle bool
 	focusBody  bool
 
-	tb      [11]Btn
+	tb      [12]Btn
 	minus   Btn
 	plus    Btn
 	size    *Input
@@ -1185,6 +1185,7 @@ const (
 	tbNumber
 	tbQuote
 	tbCode
+	tbSpoiler
 	tbBack
 )
 
@@ -1238,6 +1239,10 @@ func (o *openDoc) toolbarEvents(gtx C) {
 	}
 	if o.tb[tbCode].Clicked(gtx) {
 		d.ToggleAttr(doc.AttrCode)
+		acted = true
+	}
+	if o.tb[tbSpoiler].Clicked(gtx) {
+		d.ToggleAttr(doc.AttrSpoiler)
 		acted = true
 	}
 	if o.tb[tbBack].Clicked(gtx) {
@@ -1482,6 +1487,7 @@ func (o *openDoc) toolbar(gtx C) D {
 		icon(&o.tb[tbNumber], icListOl, d.BlockType() == doc.Number),
 		icon(&o.tb[tbQuote], icQuote, d.BlockType() == doc.Quote),
 		icon(&o.tb[tbCode], icCode, d.AttrActive(doc.AttrCode)),
+		icon(&o.tb[tbSpoiler], icEyeOff, d.AttrActive(doc.AttrSpoiler)),
 	)
 
 	// Right side: status, copy, download, delete.
