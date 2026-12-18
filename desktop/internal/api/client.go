@@ -196,9 +196,18 @@ func (c *Client) Me() (User, error) {
 	return v, c.call(http.MethodGet, "/me", nil, &v)
 }
 
-func (c *Client) UpdateMe(email, timezone string) (User, error) {
+func (c *Client) UpdateMe(email, timezone, onceClear string) (User, error) {
 	var v User
-	return v, c.call(http.MethodPatch, "/me", map[string]string{"email": email, "timezone": timezone}, &v)
+	body := map[string]any{"email": email, "timezone": timezone}
+	if onceClear != "" {
+		body["once_clear"] = onceClear
+	}
+	return v, c.call(http.MethodPatch, "/me", body, &v)
+}
+
+func (c *Client) SetHideDoneRecurring(hide bool) (User, error) {
+	var v User
+	return v, c.call(http.MethodPatch, "/me", map[string]any{"hide_done_recurring": hide}, &v)
 }
 
 // ChangePassword revokes every session and returns a fresh one.

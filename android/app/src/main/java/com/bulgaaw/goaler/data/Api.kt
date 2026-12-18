@@ -103,10 +103,17 @@ class Api(private val baseUrl: () -> String, private val token: () -> String?) {
         call("POST", "/signup", obj("username" to username, "password" to password, "email" to email, "timezone" to tz)).parse()
     suspend fun logout() { call("POST", "/logout") }
     suspend fun me(): User = call("GET", "/me").parse()
-    suspend fun updateMe(email: String? = null, timezone: String? = null): User {
+    suspend fun updateMe(
+        email: String? = null,
+        timezone: String? = null,
+        onceClear: String? = null,
+        hideDoneRecurring: Boolean? = null,
+    ): User {
         val pairs = buildList {
             email?.let { add("email" to it) }
             timezone?.let { add("timezone" to it) }
+            onceClear?.let { add("once_clear" to it) }
+            hideDoneRecurring?.let { add("hide_done_recurring" to it) }
         }
         return call("PATCH", "/me", obj(*pairs.toTypedArray())).parse()
     }

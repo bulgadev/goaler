@@ -80,6 +80,7 @@ func (h *handler) lockNow(w http.ResponseWriter, r *http.Request) {
 // ---- settings ----
 
 func (h *handler) renderSettings(w http.ResponseWriter, r *http.Request, u *store.User, notice, errMsg string) {
+	onceClear, _ := h.s.OnceClear(u.ID)
 	d := views.SettingsData{
 		User:         u,
 		Passcode:     h.auth.PINEnabled(u.ID),
@@ -89,6 +90,7 @@ func (h *handler) renderSettings(w http.ResponseWriter, r *http.Request, u *stor
 		ServerURL:    desktopServerURL(r),
 		MCPAvailable: h.enableMCP,
 		Calendar:     views.CalendarOn(r.Context()),
+		OnceClear:    onceClear,
 	}
 	if h.enableMCP {
 		d.MCPURL = h.mcp.MCPURL(r)
@@ -115,6 +117,7 @@ func (h *handler) updateProfile(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	email := strings.TrimSpace(r.FormValue("email"))
 	tz := strings.TrimSpace(r.FormValue("timezone"))
+	ocRaw := strings.TrimSpace(r.FormValue("once_clear"))
 
 	if !auth.ValidEmail(email) {
 		w.WriteHeader(http.StatusBadRequest)
@@ -126,10 +129,22 @@ func (h *handler) updateProfile(w http.ResponseWriter, r *http.Request) {
 		h.renderSettings(w, r, u, "", "Invalid timezone selected.")
 		return
 	}
-	updated, err := h.userStore(r).UpdateProfile(email, tz)
+	if ocRaw != "" && !store.OnceClear(ocRaw).Valid() {
+		w.WriteHeader(http.StatusBadRequest)
+		h.renderSettings(w, r, u, "", "Invalid setting for completed one-time goals.")
+		return
+	}
+	us := h.userStore(r)
+	updated, err := us.UpdateProfile(email, tz)
 	if err != nil {
 		fail(w, r, err)
 		return
+	}
+	if ocRaw != "" {
+		if err := us.SetOnceClear(store.OnceClear(ocRaw)); err != nil {
+			fail(w, r, err)
+			return
+		}
 	}
 	h.renderSettings(w, r, updated, "Account settings saved.", "")
 }

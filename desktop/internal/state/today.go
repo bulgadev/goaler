@@ -151,6 +151,48 @@ func (a *App) DeleteGoal(id int64, done func(bool)) {
 	})
 }
 
+// SetHideDoneRecurring hides or shows completed recurring (daily/weekly) goals,
+// updating locally at once and persisting on the server.
+func (a *App) SetHideDoneRecurring(hide bool) {
+	prev := false
+	if a.Today != nil {
+		prev = a.Today.HideDoneRecurring
+		t := *a.Today
+		t.HideDoneRecurring = hide
+		a.Today = &t
+		a.persistToday()
+	}
+	if a.User != nil {
+		u := *a.User
+		u.HideDoneRecurring = hide
+		a.SetUser(u)
+	}
+	Async(a, func() (api.User, error) { return a.API.SetHideDoneRecurring(hide) }, func(u api.User, err error) {
+		if err != nil {
+			if a.Today != nil {
+				t := *a.Today
+				t.HideDoneRecurring = prev
+				a.Today = &t
+				a.persistToday()
+			}
+			if a.User != nil {
+				cur := *a.User
+				cur.HideDoneRecurring = prev
+				a.SetUser(cur)
+			}
+			a.Fail(err, false)
+			return
+		}
+		a.SetUser(u)
+		if a.Today != nil {
+			t := *a.Today
+			t.HideDoneRecurring = u.HideDoneRecurring
+			a.Today = &t
+			a.persistToday()
+		}
+	})
+}
+
 // ---- sticky notes ----
 
 func (a *App) setNotes(f func([]api.Note) []api.Note) {

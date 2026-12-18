@@ -139,6 +139,7 @@ func NewHandler(s *store.Store, opts ...Option) http.Handler {
 	mux.HandleFunc("GET /home", h.homePage)
 
 	mux.HandleFunc("GET /goals/list", h.renderGoals)
+	mux.HandleFunc("POST /goals/hide-recurring", h.toggleHideDoneRecurring)
 	mux.HandleFunc("GET /goals/new", h.goalNew)
 	mux.HandleFunc("GET /goals/{id}/edit", h.goalEdit)
 	mux.HandleFunc("POST /goals", h.createGoal)
@@ -362,7 +363,11 @@ func goalsData(us *store.UserStore) (views.GoalsData, error) {
 		return views.GoalsData{}, err
 	}
 	tags, err := us.Tags()
-	return views.GoalsData{Goals: goals, Tags: tags}, err
+	if err != nil {
+		return views.GoalsData{}, err
+	}
+	hide, err := us.HideDoneRecurring()
+	return views.GoalsData{Goals: goals, Tags: tags, HideDoneRecurring: hide}, err
 }
 
 // renderGoals re-renders the whole goal list plus the points badge (OOB).
@@ -559,6 +564,14 @@ func (h *handler) goalAction(action func(*store.UserStore, int64) (*store.Goal, 
 		}
 		h.renderGoals(w, r)
 	}
+}
+
+func (h *handler) toggleHideDoneRecurring(w http.ResponseWriter, r *http.Request) {
+	if _, err := h.userStore(r).ToggleHideDoneRecurring(); err != nil {
+		fail(w, r, err)
+		return
+	}
+	h.renderGoals(w, r)
 }
 
 // ---- flags ----

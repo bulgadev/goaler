@@ -33,6 +33,8 @@ type settingsScreen struct {
 	email     *Input
 	tz        string
 	tzBtn     Btn
+	onceClear string
+	ocBtn     Btn
 	saveProf  Btn
 	profBusy  bool
 	passSw    Toggle
@@ -66,6 +68,10 @@ func newSettingsScreen(u *UI) *settingsScreen {
 	if usr := u.A.User; usr != nil {
 		s.email.SetText(usr.Email)
 		s.tz = usr.Timezone
+		s.onceClear = usr.OnceClear
+	}
+	if s.onceClear == "" {
+		s.onceClear = api.OnceClearNextDay
 	}
 	return s
 }
@@ -116,6 +122,9 @@ func (s *settingsScreen) Layout(gtx C) D {
 	}
 	if s.tzBtn.Clicked(gtx) {
 		s.openTzMenu(gtx)
+	}
+	if s.ocBtn.Clicked(gtx) {
+		s.openOnceClearMenu(gtx)
 	}
 	if s.saveProf.Clicked(gtx) || s.email.Submitted(gtx) {
 		s.saveProfile()
@@ -218,6 +227,17 @@ func (s *settingsScreen) content(gtx C) D {
 						layout.Rigid(func(gtx C) D { return FieldLabel(gtx, "Timezone", "") }),
 						layout.Rigid(vgap(6)),
 						layout.Rigid(s.tzSelect),
+					)
+				}),
+				layout.Rigid(func(gtx C) D {
+					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+						layout.Rigid(func(gtx C) D { return FieldLabel(gtx, "Clear completed one-time goals", "") }),
+						layout.Rigid(vgap(6)),
+						layout.Rigid(s.onceClearSelect),
+						layout.Rigid(vgap(6)),
+						layout.Rigid(func(gtx C) D {
+							return Text{Size: 13, Color: cMuted, LineHeight: 1.45}.Layout(gtx, "Completed one-time goals keep their points and calendar history after leaving the list.")
+						}),
 					)
 				}),
 				actions(func(gtx C) D {
@@ -338,13 +358,13 @@ func (s *settingsScreen) labelRow(gtx C, label, value string) D {
 	return d
 }
 
-func (s *settingsScreen) tzSelect(gtx C) D {
-	return s.tzBtn.layout(gtx, 0, func(gtx C, hover, press float32) D {
+func (s *settingsScreen) selectBox(gtx C, btn *Btn, label string) D {
+	return btn.layout(gtx, 0, func(gtx C, hover, press float32) D {
 		c, d := rec(gtx, func(gtx C) D {
 			gtx.Constraints.Min.X = gtx.Constraints.Max.X
 			return layout.Inset{Left: 12, Right: 10, Top: 10, Bottom: 10}.Layout(gtx, func(gtx C) D {
 				return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
-					layout.Flexed(1, func(gtx C) D { return txt(15, font.Normal, cInk).Layout(gtx, s.tz) }),
+					layout.Flexed(1, func(gtx C) D { return txt(15, font.Normal, cInk).Layout(gtx, label) }),
 					layout.Rigid(func(gtx C) D { return icChevDown.Layout(gtx, 18, cMuted) }),
 				)
 			})
@@ -355,6 +375,20 @@ func (s *settingsScreen) tzSelect(gtx C) D {
 		c.Add(gtx.Ops)
 		return d
 	})
+}
+
+func (s *settingsScreen) tzSelect(gtx C) D        { return s.selectBox(gtx, &s.tzBtn, s.tz) }
+func (s *settingsScreen) onceClearSelect(gtx C) D { return s.selectBox(gtx, &s.ocBtn, api.OnceClearLabel(s.onceClear)) }
+
+func (s *settingsScreen) openOnceClearMenu(gtx C) {
+	var items []MenuItem
+	for _, opt := range api.OnceClearOptions {
+		opt := opt
+		items = append(items, MenuItem{Label: opt.Label, Checked: opt.Value == s.onceClear, Act: func() { s.onceClear = opt.Value }})
+	}
+	w := gtx.Constraints.Max.X
+	anchor := s.u.anchorOf(&s.ocBtn, image.Pt(min(w, gtx.Dp(528)), gtx.Dp(44)))
+	s.u.OpenMenu(&Menu{Items: items, Anchor: anchor, MinW: 220})
 }
 
 func (s *settingsScreen) openTzMenu(gtx C) {
@@ -384,16 +418,16 @@ func (s *settingsScreen) saveProfile() {
 		return
 	}
 	a := s.u.A
-	email, tz := strings.TrimSpace(s.email.Text()), s.tz
+	email, tz, oc := strings.TrimSpace(s.email.Text()), s.tz, s.onceClear
 	s.profBusy = true
-	state.Async(a, func() (api.User, error) { return a.API.UpdateMe(email, tz) }, func(usr api.User, err error) {
+	state.Async(a, func() (api.User, error) { return a.API.UpdateMe(email, tz, oc) }, func(usr api.User, err error) {
 		s.profBusy = false
 		if err != nil {
 			s.fail(err)
 			return
 		}
 		a.SetUser(usr)
-		a.RefreshToday(true) // a new zone moves the day's reset
+		a.RefreshToday(true) // a new zone or clear window changes today's list
 		s.say(true, "Saved")
 	})
 }

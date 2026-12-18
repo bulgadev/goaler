@@ -313,6 +313,26 @@ class AppState(private val context: Context) {
         return true
     }
 
+    /** Hides or shows completed recurring (daily/weekly) goals, updating locally at once. */
+    fun setHideDoneRecurring(hide: Boolean) {
+        val prev = today.value?.hideDoneRecurring ?: user.value?.hideDoneRecurring ?: false
+        today.update { it?.copy(hideDoneRecurring = hide) }
+        persistToday()
+        user.value?.let { setUser(it.copy(hideDoneRecurring = hide)) }
+        scope.launch {
+            val u = call { updateMe(hideDoneRecurring = hide) }
+            if (u != null) {
+                setUser(u)
+                today.update { it?.copy(hideDoneRecurring = u.hideDoneRecurring) }
+                persistToday()
+            } else {
+                today.update { it?.copy(hideDoneRecurring = prev) }
+                persistToday()
+                user.value?.let { setUser(it.copy(hideDoneRecurring = prev)) }
+            }
+        }
+    }
+
     // ---- sticky notes ----
 
     /** Creates or updates; an emptied existing note is deleted. False on failure. */

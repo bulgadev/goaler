@@ -9,7 +9,35 @@ type User struct {
 	Timezone string `json:"timezone"`
 	Passcode bool   `json:"passcode"`
 	// RecoveryKeyPending: the account's recovery key was never confirmed saved.
-	RecoveryKeyPending bool `json:"recovery_key_pending"`
+	RecoveryKeyPending bool   `json:"recovery_key_pending"`
+	OnceClear          string `json:"once_clear"`
+	HideDoneRecurring  bool   `json:"hide_done_recurring"`
+}
+
+// Completed one-time goal auto-clear options.
+const (
+	OnceClearNextDay = "next_day"
+	OnceClear3Days   = "3d"
+	OnceClear7Days   = "7d"
+	OnceClear30Days  = "30d"
+	OnceClearNever   = "never"
+)
+
+var OnceClearOptions = []struct{ Value, Label string }{
+	{OnceClearNextDay, "Next day"},
+	{OnceClear3Days, "After 3 days"},
+	{OnceClear7Days, "After 7 days"},
+	{OnceClear30Days, "After 30 days"},
+	{OnceClearNever, "Never"},
+}
+
+func OnceClearLabel(v string) string {
+	for _, o := range OnceClearOptions {
+		if o.Value == v {
+			return o.Label
+		}
+	}
+	return "Next day"
 }
 
 // Session is a new sign-in. RecoveryKey is set only when the server just
@@ -47,6 +75,8 @@ type Goal struct {
 	Count  int    `json:"count"`
 	// PeriodEnd is when Done/Count reset (unix seconds), 0 = never.
 	PeriodEnd int64 `json:"period_end"`
+	// ExpiresAt is when a completed once goal drops off the list (unix seconds), 0 = never.
+	ExpiresAt int64 `json:"expires_at,omitempty"`
 }
 
 // Note is a sticky note.
@@ -62,9 +92,10 @@ type Note struct {
 type Today struct {
 	Points Points `json:"points"`
 	// DayEnd is the next local midnight (unix seconds), when Points.Today resets.
-	DayEnd int64  `json:"day_end"`
-	Goals  []Goal `json:"goals"`
-	Notes  []Note `json:"notes"`
+	DayEnd            int64  `json:"day_end"`
+	HideDoneRecurring bool   `json:"hide_done_recurring"`
+	Goals             []Goal `json:"goals"`
+	Notes             []Note `json:"notes"`
 }
 
 type GoalResult struct {
@@ -123,11 +154,12 @@ type Span struct {
 }
 
 // Fresh drops done/count (and today's points) whose period ended before
-// now (unix seconds), so a cached copy never shows yesterday's state.
+// now (unix seconds), and removes completed once goals past ExpiresAt, so a
+// cached copy never shows yesterday's state.
 func (t Today) Fresh(now int64) Today {
 	stale := t.DayEnd > 0 && t.DayEnd <= now
 	for _, g := range t.Goals {
-		if g.PeriodEnd > 0 && g.PeriodEnd <= now {
+		if (g.PeriodEnd > 0 && g.PeriodEnd <= now) || (g.ExpiresAt > 0 && g.ExpiresAt <= now) {
 			stale = true
 		}
 	}
@@ -138,12 +170,15 @@ func (t Today) Fresh(now int64) Today {
 	if t.DayEnd > 0 && t.DayEnd <= now {
 		out.Points.Today = 0
 	}
-	out.Goals = make([]Goal, len(t.Goals))
-	for i, g := range t.Goals {
+	out.Goals = make([]Goal, 0, len(t.Goals))
+	for _, g := range t.Goals {
+		if g.ExpiresAt > 0 && g.ExpiresAt <= now {
+			continue
+		}
 		if g.PeriodEnd > 0 && g.PeriodEnd <= now {
 			g.Done, g.Count = false, 0
 		}
-		out.Goals[i] = g
+		out.Goals = append(out.Goals, g)
 	}
 	return out
 }
@@ -160,6 +195,7 @@ func (t Today) NextReset(now int64) int64 {
 	consider(t.DayEnd)
 	for _, g := range t.Goals {
 		consider(g.PeriodEnd)
+		consider(g.ExpiresAt)
 	}
 	return next
 }

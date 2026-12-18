@@ -22,10 +22,11 @@ func recoveryPending(ctx context.Context) bool {
 	return v
 }
 
-// GoalsData is the Todo list: goals plus the user's flags.
+// GoalsData is the Todo list: goals plus the user's flags and view preferences.
 type GoalsData struct {
-	Goals []*store.Goal
-	Tags  []*store.Tag
+	Goals             []*store.Goal
+	Tags              []*store.Tag
+	HideDoneRecurring bool
 }
 
 func (d GoalsData) tag(id int64) *store.Tag {
@@ -45,6 +46,22 @@ func (d GoalsData) visible() []*store.Goal {
 	out := make([]*store.Goal, 0, len(d.Goals))
 	for _, g := range d.Goals {
 		if t := d.tag(g.TagID); t == nil || !t.Hidden {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// visibleDone returns done goals from goals, omitting completed recurring
+// (non-once) goals when HideDoneRecurring is on.
+func (d GoalsData) visibleDone(goals []*store.Goal) []*store.Goal {
+	all := done(goals)
+	if !d.HideDoneRecurring {
+		return all
+	}
+	out := make([]*store.Goal, 0, len(all))
+	for _, g := range all {
+		if g.Kind == store.KindOnce {
 			out = append(out, g)
 		}
 	}
@@ -107,6 +124,7 @@ type SettingsData struct {
 	MCPGrants    []*store.OAuthGrant
 	MCPPATS      []*store.MCPPAT
 	Calendar     bool
+	OnceClear    store.OnceClear
 }
 
 type OAuthConsentData struct {

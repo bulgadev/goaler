@@ -19,14 +19,15 @@ import (
 // todoScreen is the Todo tab: the goals card, the notes masonry, the FAB
 // and the settings corner button.
 type todoScreen struct {
-	u       *UI
-	scroll  Scroller
-	goals   map[int64]*goalRow
-	notes   map[int64]*noteCard
-	fab     Btn
-	fabRot  tween
-	gear    Btn
-	fabMenu *Menu
+	u           *UI
+	scroll      Scroller
+	goals       map[int64]*goalRow
+	notes       map[int64]*noteCard
+	hideDoneBtn Btn
+	fab         Btn
+	fabRot      tween
+	gear        Btn
+	fabMenu     *Menu
 }
 
 type goalRow struct {
@@ -76,7 +77,7 @@ func (s *todoScreen) Layout(gtx C) D {
 						return D{}
 					}
 					return layout.Inset{Bottom: 40}.Layout(gtx, func(gtx C) D {
-						return maxWidth(gtx, 600, func(gtx C) D { return s.goalsCard(gtx, today.Goals) })
+						return maxWidth(gtx, 600, func(gtx C) D { return s.goalsCard(gtx, today.Goals, today.HideDoneRecurring) })
 					})
 				}),
 				layout.Rigid(func(gtx C) D {
@@ -148,14 +149,28 @@ func (s *todoScreen) row(id int64) *goalRow {
 	return r
 }
 
-func (s *todoScreen) goalsCard(gtx C, goals []api.Goal) D {
+func (s *todoScreen) goalsCard(gtx C, goals []api.Goal, hideDoneRecurring bool) D {
+	if s.hideDoneBtn.Clicked(gtx) {
+		s.u.A.SetHideDoneRecurring(!hideDoneRecurring)
+	}
 	var open, done []api.Goal
+	doneRecurring := 0
 	for _, g := range goals {
 		if g.Done {
 			done = append(done, g)
+			if g.Kind != api.KindOnce {
+				doneRecurring++
+			}
 		} else {
 			open = append(open, g)
 		}
+	}
+	var visibleDone []api.Goal
+	for _, g := range done {
+		if hideDoneRecurring && g.Kind != api.KindOnce {
+			continue
+		}
+		visibleDone = append(visibleDone, g)
 	}
 	c, d := rec(gtx, func(gtx C) D {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
@@ -169,7 +184,12 @@ func (s *todoScreen) goalsCard(gtx C, goals []api.Goal) D {
 				return layout.Inset{Top: 6, Bottom: 6}.Layout(gtx, rule)
 			}))
 		}
-		for _, g := range done {
+		if doneRecurring > 0 {
+			kids = append(kids, layout.Rigid(func(gtx C) D {
+				return s.doneRecurringToggle(gtx, hideDoneRecurring, doneRecurring)
+			}))
+		}
+		for _, g := range visibleDone {
 			g := g
 			kids = append(kids, layout.Rigid(func(gtx C) D { return s.goalRow(gtx, g) }))
 		}
@@ -186,6 +206,37 @@ func (s *todoScreen) goalsCard(gtx C, goals []api.Goal) D {
 	c.Add(gtx.Ops)
 	st.Pop()
 	return d
+}
+
+func (s *todoScreen) doneRecurringToggle(gtx C, hidden bool, count int) D {
+	ic, label, baseCol := icEyeOff, "Hide recurring", cFaint
+	if hidden {
+		ic, label, baseCol = icEye, "Show recurring ("+strconv.Itoa(count)+")", cMuted
+	}
+	return layout.Inset{Left: 10, Right: 10, Top: 2, Bottom: 2}.Layout(gtx, func(gtx C) D {
+		return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(func(gtx C) D {
+				return s.hideDoneBtn.layout(gtx, .04, func(gtx C, hover, press float32) D {
+					col := mix(baseCol, cInk, hover)
+					c, d := rec(gtx, func(gtx C) D {
+						return layout.Inset{Left: 8, Right: 10, Top: 6, Bottom: 6}.Layout(gtx, func(gtx C) D {
+							return layout.Flex{Alignment: layout.Middle}.Layout(gtx,
+								layout.Rigid(func(gtx C) D { return ic.Layout(gtx, 14, col) }),
+								layout.Rigid(layout.Spacer{Width: 6}.Layout),
+								layout.Rigid(func(gtx C) D { return txt(12, font.Normal, col).Layout(gtx, label) }),
+							)
+						})
+					})
+					if hover > 0 {
+						r := image.Rectangle{Max: d.Size}
+						rrect(gtx, r, d.Size.Y/2, withAlpha(cHover, hover))
+					}
+					c.Add(gtx.Ops)
+					return d
+				})
+			}),
+		)
+	})
 }
 
 func (s *todoScreen) goalRow(gtx C, g api.Goal) D {

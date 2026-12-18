@@ -102,6 +102,17 @@ func splitDone(goals []*store.Goal) (open, done []*store.Goal) {
 func open(goals []*store.Goal) []*store.Goal { o, _ := splitDone(goals); return o }
 func done(goals []*store.Goal) []*store.Goal { _, d := splitDone(goals); return d }
 
+// doneRecurringCount counts completed non-once (daily/weekly) goals in goals.
+func doneRecurringCount(goals []*store.Goal) int {
+	n := 0
+	for _, g := range goals {
+		if g.Done && g.Kind != store.KindOnce {
+			n++
+		}
+	}
+	return n
+}
+
 // pickedTag is goal g's flag among tags, or nil.
 func pickedTag(g *store.Goal, tags []*store.Tag) *store.Tag {
 	if g == nil {

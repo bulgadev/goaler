@@ -48,6 +48,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.bulgaaw.goaler.data.ApiException
 import com.bulgaaw.goaler.data.AppState
+import com.bulgaaw.goaler.data.onceClearLabel
+import com.bulgaaw.goaler.data.onceClearOptions
 import kotlinx.coroutines.launch
 import java.time.ZoneId
 
@@ -60,7 +62,9 @@ fun SettingsScreen(state: AppState, nav: Nav) {
     val scope = rememberCoroutineScope()
     var email by rememberSaveable { mutableStateOf(u.email) }
     var tz by rememberSaveable { mutableStateOf(u.timezone) }
+    var onceClear by rememberSaveable { mutableStateOf(u.onceClear.ifBlank { "next_day" }) }
     var pickTz by remember { mutableStateOf(false) }
+    var pickOnceClear by remember { mutableStateOf(false) }
     var savingProfile by remember { mutableStateOf(false) }
     var pinFlow by remember { mutableStateOf<PinFlow?>(null) }
     var current by remember { mutableStateOf("") }
@@ -100,17 +104,34 @@ fun SettingsScreen(state: AppState, nav: Nav) {
                         contentAlignment = Alignment.CenterStart,
                     ) { Text(tz, fontSize = 16.sp) }
                 }
+                Labeled("Clear completed one-time goals") {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .border(1.dp, C.line, RoundedCornerShape(10.dp))
+                            .clickable { pickOnceClear = true }
+                            .padding(horizontal = 16.dp),
+                        contentAlignment = Alignment.CenterStart,
+                    ) { Text(onceClearLabel(onceClear), fontSize = 16.sp) }
+                }
+                Text(
+                    "Completed one-time goals keep their points and calendar history after leaving the list.",
+                    color = C.muted,
+                    fontSize = 13.sp,
+                )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    val currentOnceClear = u.onceClear.ifBlank { "next_day" }
                     PrimaryBtn(
                         "Save changes",
                         {
                             savingProfile = true
                             scope.launch {
-                                state.call { updateMe(email.trim(), tz) }?.let { state.setUser(it); state.refreshToday(quiet = true) }
+                                state.call { updateMe(email.trim(), tz, onceClear) }?.let { state.setUser(it); state.refreshToday(quiet = true) }
                                 savingProfile = false
                             }
                         },
-                        enabled = !savingProfile && (email.trim() != u.email || tz != u.timezone),
+                        enabled = !savingProfile && (email.trim() != u.email || tz != u.timezone || onceClear != currentOnceClear),
                     )
                 }
             }
@@ -187,6 +208,7 @@ fun SettingsScreen(state: AppState, nav: Nav) {
     }
 
     if (pickTz) TimezonePicker(tz) { picked -> pickTz = false; if (picked != null) tz = picked }
+    if (pickOnceClear) OnceClearPicker(onceClear) { picked -> pickOnceClear = false; if (picked != null) onceClear = picked }
     if (confirmSignOut) {
         ConfirmDialog("Sign out of Goaler on this device?", "Sign out", danger = true) { yes ->
             confirmSignOut = false
@@ -265,6 +287,47 @@ private fun PasscodeFlow(state: AppState, flow: PinFlow, done: () -> Unit) {
                 }
             },
         )
+    }
+}
+
+@Composable
+private fun OnceClearPicker(current: String, onPick: (String?) -> Unit) {
+    Dialog(onDismissRequest = { onPick(null) }) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(C.bg, RoundedCornerShape(12.dp))
+                .padding(vertical = 8.dp),
+        ) {
+            Text(
+                "Clear completed one-time goals",
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+            )
+            HorizontalDivider(color = C.line)
+            for ((value, label) in onceClearOptions) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { onPick(value) }
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        label,
+                        fontSize = 16.sp,
+                        color = if (value == current) C.ink else C.muted,
+                        fontWeight = if (value == current) FontWeight.Medium else null,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (value == current) {
+                        GIcon(Ic.check, tint = C.ink, size = 18.dp)
+                    }
+                }
+            }
+        }
     }
 }
 

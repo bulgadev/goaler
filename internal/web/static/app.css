@@ -78,6 +78,17 @@ main { padding: 32px max(16px, 3vw) 120px; }
   box-shadow: var(--shadow);
 }
 .goals hr { border: 0; border-top: 1px solid var(--line); margin: 6px 0; }
+.done-bar { display: flex; align-items: center; padding: 2px 10px; }
+.done-toggle {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 28px; padding: 0 10px 0 8px; border-radius: 14px;
+  font-size: 12px; color: var(--faint);
+  transition: background .12s var(--ease), color .15s var(--ease), transform .12s var(--ease);
+}
+.done-toggle:hover { background: var(--hover); color: var(--ink); }
+.done-toggle:active { transform: scale(.96); }
+.done-toggle[aria-pressed=true] { color: var(--muted); }
+.done-toggle .i { width: 14px; height: 14px; }
 .goal { display: flex; align-items: center; gap: 4px; min-height: 44px; padding: 0 16px 0 8px; transition: background .12s var(--ease); }
 .goal:hover { background: var(--hover); }
 .goal-title { flex: 1; text-align: left; padding: 10px 8px; overflow-wrap: anywhere; transition: color .15s var(--ease); }

@@ -108,7 +108,13 @@ fun HomeScreen(state: AppState, nav: Nav) {
         HorizontalDivider(color = C.line)
         Box(Modifier.weight(1f).fillMaxWidth()) {
             if (tab == 0) {
-                TodoTab(state, nav, today?.goals.orEmpty(), today?.notes.orEmpty()) { goalSheet = GoalSheetTarget(it) }
+                TodoTab(
+                    state,
+                    nav,
+                    today?.goals.orEmpty(),
+                    today?.notes.orEmpty(),
+                    today?.hideDoneRecurring == true,
+                ) { goalSheet = GoalSheetTarget(it) }
             } else {
                 DocsTab(state, nav)
             }
@@ -193,7 +199,14 @@ fun FabMenu(items: List<MenuItem>, dismiss: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TodoTab(state: AppState, nav: Nav, goals: List<Goal>, notes: List<Note>, editGoal: (Goal) -> Unit) {
+private fun TodoTab(
+    state: AppState,
+    nav: Nav,
+    goals: List<Goal>,
+    notes: List<Note>,
+    hideDoneRecurring: Boolean,
+    editGoal: (Goal) -> Unit,
+) {
     var refreshing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     PullToRefreshBox(
@@ -211,7 +224,7 @@ private fun TodoTab(state: AppState, nav: Nav, goals: List<Goal>, notes: List<No
             if (goals.isNotEmpty()) {
                 item(key = "goals", span = StaggeredGridItemSpan.FullLine) {
                     Box(Modifier.fillMaxWidth().padding(bottom = 16.dp), contentAlignment = Alignment.TopCenter) {
-                        GoalsCard(state, goals, editGoal)
+                        GoalsCard(state, goals, hideDoneRecurring, editGoal)
                     }
                 }
             }
@@ -223,9 +236,11 @@ private fun TodoTab(state: AppState, nav: Nav, goals: List<Goal>, notes: List<No
 }
 
 @Composable
-private fun GoalsCard(state: AppState, goals: List<Goal>, edit: (Goal) -> Unit) {
+private fun GoalsCard(state: AppState, goals: List<Goal>, hideDoneRecurring: Boolean, edit: (Goal) -> Unit) {
     val open = goals.filter { !it.done }
     val done = goals.filter { it.done }
+    val doneRecurring = done.count { it.kind != "once" }
+    val visibleDone = if (hideDoneRecurring) done.filter { it.kind == "once" } else done
     Column(
         Modifier
             .widthIn(max = 600.dp)
@@ -237,7 +252,34 @@ private fun GoalsCard(state: AppState, goals: List<Goal>, edit: (Goal) -> Unit) 
     ) {
         open.forEach { GoalRow(state, it, edit) }
         if (open.isNotEmpty() && done.isNotEmpty()) HorizontalDivider(color = C.line, modifier = Modifier.padding(vertical = 6.dp))
-        done.forEach { GoalRow(state, it, edit) }
+        if (doneRecurring > 0) {
+            DoneRecurringToggle(hideDoneRecurring, doneRecurring) {
+                state.setHideDoneRecurring(!hideDoneRecurring)
+            }
+        }
+        visibleDone.forEach { GoalRow(state, it, edit) }
+    }
+}
+
+@Composable
+private fun DoneRecurringToggle(hidden: Boolean, count: Int, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 2.dp)) {
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(14.dp))
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(start = 8.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val col = if (hidden) C.muted else C.faint
+            GIcon(if (hidden) Ic.eye else Ic.eyeOff, tint = col, size = 14.dp)
+            Text(
+                if (hidden) "Show recurring ($count)" else "Hide recurring",
+                fontSize = 12.sp,
+                color = col,
+            )
+        }
     }
 }
 

@@ -1,5 +1,7 @@
 package views
 
+import "goaler/internal/store"
+
 templ SettingsPage(d SettingsData) {
 	<!DOCTYPE html>
 	<html lang="en">
@@ -39,6 +41,15 @@ templ SettingsPage(d SettingsData) {
 								}
 							</select>
 						</label>
+						<label class="settings-field">
+							<span>Clear completed one-time goals</span>
+							<select name="once_clear">
+								for _, oc := range store.OnceClearOptions {
+									<option value={ string(oc) } selected?={ oc == d.OnceClear }>{ oc.Label() }</option>
+								}
+							</select>
+						</label>
+						<p class="settings-hint">Completed one-time goals keep their points and calendar history after leaving the list.</p>
 						<div class="settings-actions">
 							<button type="submit" class="btn-primary btn-sm">Save changes</button>
 						</div>

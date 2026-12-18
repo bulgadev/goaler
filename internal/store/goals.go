@@ -42,6 +42,131 @@ func (k Kind) Label() string {
 	return string(k)
 }
 
+const (
+	settingOnceClear         = "once_clear"
+	settingHideDoneRecurring = "hide_done_recurring"
+)
+
+// OnceClear controls when completed one-time goals drop off the active list.
+// Completed goals and their completions stay in the database so points and
+// calendar history are never lost.
+type OnceClear string
+
+const (
+	OnceClearNextDay OnceClear = "next_day"
+	OnceClear3Days   OnceClear = "3d"
+	OnceClear7Days   OnceClear = "7d"
+	OnceClear30Days  OnceClear = "30d"
+	OnceClearNever   OnceClear = "never"
+)
+
+var OnceClearOptions = []OnceClear{
+	OnceClearNextDay,
+	OnceClear3Days,
+	OnceClear7Days,
+	OnceClear30Days,
+	OnceClearNever,
+}
+
+func (o OnceClear) Valid() bool {
+	for _, v := range OnceClearOptions {
+		if o == v {
+			return true
+		}
+	}
+	return false
+}
+
+func (o OnceClear) Label() string {
+	switch o {
+	case OnceClearNextDay:
+		return "Next day"
+	case OnceClear3Days:
+		return "After 3 days"
+	case OnceClear7Days:
+		return "After 7 days"
+	case OnceClear30Days:
+		return "After 30 days"
+	case OnceClearNever:
+		return "Never"
+	}
+	return string(o)
+}
+
+// Days is the number of local calendar days after completion before a done
+// one-time goal disappears from the list, or 0 for never.
+func (o OnceClear) Days() int {
+	switch o {
+	case OnceClearNextDay:
+		return 1
+	case OnceClear3Days:
+		return 3
+	case OnceClear7Days:
+		return 7
+	case OnceClear30Days:
+		return 30
+	case OnceClearNever:
+		return 0
+	}
+	return 1
+}
+
+// OnceClear returns the user's setting for clearing completed one-time goals,
+// defaulting to OnceClearNextDay.
+func (s *Store) OnceClear(userID int64) (OnceClear, error) {
+	v, err := s.Settings(userID).Get(settingOnceClear)
+	if err != nil {
+		return OnceClearNextDay, err
+	}
+	if oc := OnceClear(v); oc.Valid() {
+		return oc, nil
+	}
+	return OnceClearNextDay, nil
+}
+
+func (s *Store) SetOnceClear(userID int64, v OnceClear) error {
+	if !v.Valid() {
+		return fmt.Errorf("invalid once_clear %q", v)
+	}
+	return s.Settings(userID).Set(settingOnceClear, string(v))
+}
+
+func (u *UserStore) OnceClear() (OnceClear, error) { return u.s.OnceClear(u.userID) }
+func (u *UserStore) SetOnceClear(v OnceClear) error {
+	return u.s.SetOnceClear(u.userID, v)
+}
+
+// HideDoneRecurring reports whether completed recurring (daily/weekly) goals
+// are collapsed behind the hide toggle on the Todo card.
+func (s *Store) HideDoneRecurring(userID int64) (bool, error) {
+	v, err := s.Settings(userID).Get(settingHideDoneRecurring)
+	return v == "1", err
+}
+
+func (s *Store) SetHideDoneRecurring(userID int64, hide bool) error {
+	if hide {
+		return s.Settings(userID).Set(settingHideDoneRecurring, "1")
+	}
+	return s.Settings(userID).Delete(settingHideDoneRecurring)
+}
+
+func (s *Store) ToggleHideDoneRecurring(userID int64) (bool, error) {
+	cur, err := s.HideDoneRecurring(userID)
+	if err != nil {
+		return false, err
+	}
+	next := !cur
+	return next, s.SetHideDoneRecurring(userID, next)
+}
+
+func (u *UserStore) HideDoneRecurring() (bool, error) { return u.s.HideDoneRecurring(u.userID) }
+func (u *UserStore) SetHideDoneRecurring(hide bool) error {
+	return u.s.SetHideDoneRecurring(u.userID, hide)
+}
+func (u *UserStore) ToggleHideDoneRecurring() (bool, error) {
+	return u.s.ToggleHideDoneRecurring(u.userID)
+}
+
 type Goal struct {
 	ID        int64
 	Title     string
@@ -51,8 +176,9 @@ type Goal struct {
 	CreatedAt time.Time
 
 	// Derived for the current period.
-	Done       bool // once/daily/weekly: completed in current period
-	CountToday int  // repeat: completions today
+	Done        bool      // once/daily/weekly: completed in current period
+	CountToday  int       // repeat: completions today
+	CompletedAt time.Time // latest completion time in current period (zero if not done or repeat)
 }
 
 type Points struct {
@@ -85,6 +211,19 @@ func (u *UserStore) PeriodEnd(k Kind) time.Time {
 		return startOfWeek(now).AddDate(0, 0, 7)
 	}
 	return time.Time{}
+}
+
+// OnceExpiresAt returns the local midnight when a completed one-time goal
+// drops off the active list under mode, or the zero time if it does not expire.
+func (u *UserStore) OnceExpiresAt(g *Goal, mode OnceClear) time.Time {
+	if g == nil || g.Kind != KindOnce || !g.Done || g.CompletedAt.IsZero() {
+		return time.Time{}
+	}
+	days := mode.Days()
+	if days <= 0 {
+		return time.Time{}
+	}
+	return startOfDay(g.CompletedAt.In(u.loc)).AddDate(0, 0, days)
 }
 
 func (u *UserStore) CreateGoal(title string, kind Kind, points int) (*Goal, error) {
@@ -183,10 +322,11 @@ func (u *UserStore) scanGoal(sc interface{ Scan(...any) error }) (*Goal, error) 
 
 func (u *UserStore) fillState(g *Goal) error {
 	var n int
+	var maxAt int64
 	err := u.s.db.QueryRow(
-		`SELECT COUNT(*) FROM completions WHERE goal_id=? AND completed_at>=?`,
+		`SELECT COUNT(*), COALESCE(MAX(completed_at), 0) FROM completions WHERE goal_id=? AND completed_at>=?`,
 		g.ID, u.periodStart(g.Kind).Unix(),
-	).Scan(&n)
+	).Scan(&n, &maxAt)
 	if err != nil {
 		return fmt.Errorf("goal state: %w", err)
 	}
@@ -194,13 +334,22 @@ func (u *UserStore) fillState(g *Goal) error {
 		g.CountToday = n
 	} else {
 		g.Done = n > 0
+		if g.Done && maxAt > 0 {
+			g.CompletedAt = time.Unix(maxAt, 0)
+		}
 	}
 	return nil
 }
 
-// Goals lists all goals for the user, open ones first, then newest first.
+// Goals lists active goals for the user, open ones first, then newest first.
+// Completed one-time goals past the user's OnceClear window are omitted (their
+// rows and completions remain in the database so points and history stay intact).
 func (u *UserStore) Goals() ([]*Goal, error) {
 	if _, err := u.key(); err != nil {
+		return nil, err
+	}
+	onceClear, err := u.OnceClear()
+	if err != nil {
 		return nil, err
 	}
 	rows, err := u.s.db.Query(
@@ -210,23 +359,29 @@ func (u *UserStore) Goals() ([]*Goal, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list goals: %w", err)
 	}
-	var goals []*Goal
+	var all []*Goal
 	for rows.Next() {
 		g, err := u.scanGoal(rows)
 		if err != nil {
 			rows.Close()
 			return nil, err
 		}
-		goals = append(goals, g)
+		all = append(all, g)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	for _, g := range goals {
+	now := u.now()
+	goals := make([]*Goal, 0, len(all))
+	for _, g := range all {
 		if err := u.fillState(g); err != nil {
 			return nil, err
 		}
+		if exp := u.OnceExpiresAt(g, onceClear); !exp.IsZero() && !now.Before(exp) {
+			continue
+		}
+		goals = append(goals, g)
 	}
 	sort.SliceStable(goals, func(i, j int) bool { return !goals[i].Done && goals[j].Done })
 	return goals, nil

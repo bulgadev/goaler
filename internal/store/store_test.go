@@ -729,3 +729,93 @@ func TestMigrateSessionKindAndDocVersion(t *testing.T) {
 		t.Fatalf("doc version = %d, %v", version, err)
 	}
 }
+
+func TestOnceGoalAutoClear(t *testing.T) {
+	root, _, c := newTestStore(t)
+	sp, _ := time.LoadLocation("America/Sao_Paulo")
+	// 2026-12-09 22:00 São Paulo (2026-12-10 01:00 UTC)
+	c.t = time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC)
+	_, us := newEncryptedUser(t, root, "bruno", "", "America/Sao_Paulo")
+
+	oc, err := us.OnceClear()
+	if err != nil || oc != OnceClearNextDay {
+		t.Fatalf("default OnceClear = %q, %v; want %q", oc, err, OnceClearNextDay)
+	}
+
+	g, err := us.CreateGoal("File taxes", KindOnce, 40)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err = us.Complete(g.ID)
+	if err != nil || !g.Done {
+		t.Fatalf("complete: %+v %v", g, err)
+	}
+
+	// Same local day (23:30 São Paulo): still in Goals(), expires at next local midnight.
+	c.t = time.Date(2026, 12, 9, 23, 30, 0, 0, sp).UTC()
+	goals, err := us.Goals()
+	if err != nil || len(goals) != 1 {
+		t.Fatalf("same local day goals = %d (%v), want 1", len(goals), err)
+	}
+	wantExp := time.Date(2026, 12, 10, 0, 0, 0, 0, sp)
+	if exp := us.OnceExpiresAt(goals[0], OnceClearNextDay); !exp.Equal(wantExp) {
+		t.Fatalf("OnceExpiresAt = %v, want %v", exp, wantExp)
+	}
+
+	// Next local day (00:00 São Paulo): disappears from Goals(), points stay intact!
+	c.t = wantExp.UTC()
+	goals, err = us.Goals()
+	if err != nil || len(goals) != 0 {
+		t.Fatalf("next day goals = %d (%v), want 0", len(goals), err)
+	}
+	mustPoints(t, us, 40, 0)
+	// Direct lookup by ID still sees it as done.
+	got, err := us.Goal(g.ID)
+	if err != nil || !got.Done {
+		t.Fatalf("Goal(%d) = %+v, %v", g.ID, got, err)
+	}
+
+	// Changing to 3 days brings it back until Dec 12 00:00 São Paulo.
+	if err := us.SetOnceClear(OnceClear3Days); err != nil {
+		t.Fatal(err)
+	}
+	c.t = time.Date(2026, 12, 11, 23, 59, 0, 0, sp).UTC()
+	goals, err = us.Goals()
+	if err != nil || len(goals) != 1 {
+		t.Fatalf("within 3d goals = %d (%v), want 1", len(goals), err)
+	}
+	c.t = time.Date(2026, 12, 12, 0, 0, 0, 0, sp).UTC()
+	goals, err = us.Goals()
+	if err != nil || len(goals) != 0 {
+		t.Fatalf("after 3d goals = %d (%v), want 0", len(goals), err)
+	}
+
+	// Changing to Never keeps it visible indefinitely.
+	if err := us.SetOnceClear(OnceClearNever); err != nil {
+		t.Fatal(err)
+	}
+	c.t = c.t.AddDate(1, 0, 0)
+	goals, err = us.Goals()
+	if err != nil || len(goals) != 1 {
+		t.Fatalf("never clear goals = %d (%v), want 1", len(goals), err)
+	}
+	mustPoints(t, us, 40, 0)
+}
+
+func TestHideDoneRecurringSetting(t *testing.T) {
+	_, us, _ := newTestStore(t)
+	if v, err := us.HideDoneRecurring(); err != nil || v {
+		t.Fatalf("default HideDoneRecurring = %v, %v", v, err)
+	}
+	v, err := us.ToggleHideDoneRecurring()
+	if err != nil || !v {
+		t.Fatalf("first toggle = %v, %v", v, err)
+	}
+	if got, err := us.HideDoneRecurring(); err != nil || !got {
+		t.Fatalf("after toggle = %v, %v", got, err)
+	}
+	v, err = us.ToggleHideDoneRecurring()
+	if err != nil || v {
+		t.Fatalf("second toggle = %v, %v", v, err)
+	}
+}

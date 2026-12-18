@@ -13,14 +13,41 @@ templ GoalList(d GoalsData) {
 					@goalRow(g, d.tag(g.TagID))
 				}
 				if len(done(goals)) > 0 {
-					<hr/>
-					for _, g := range done(goals) {
+					if len(open(goals)) > 0 {
+						<hr/>
+					}
+					if n := doneRecurringCount(goals); n > 0 {
+						@doneRecurringToggle(d.HideDoneRecurring, n)
+					}
+					for _, g := range d.visibleDone(goals) {
 						@goalRow(g, d.tag(g.TagID))
 					}
 				}
 			</div>
 		}
 	</section>
+}
+
+templ doneRecurringToggle(hidden bool, count int) {
+	<div class="done-bar">
+		<button
+			type="button"
+			class="done-toggle"
+			aria-pressed={ boolStr(hidden) }
+			hx-post="/goals/hide-recurring"
+			hx-target="#goals"
+			hx-swap="outerHTML"
+			hx-disabled-elt="this"
+		>
+			if hidden {
+				@icon("eye")
+				<span>Show recurring ({ itoa(count) })</span>
+			} else {
+				@icon("eye-off")
+				<span>Hide recurring</span>
+			}
+		</button>
+	</div>
 }
 
 // flagBar sits above the list: tapping a flag hides or shows its goals.

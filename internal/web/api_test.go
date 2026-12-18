@@ -468,3 +468,52 @@ func TestAPIPartialUpdatesAndIdempotency(t *testing.T) {
 		t.Fatalf("%d goals created, want 1", count)
 	}
 }
+
+func TestAPIOnceClearAndHideDoneRecurring(t *testing.T) {
+	s, h := newTestServer(t)
+	sp, _ := time.LoadLocation("America/Sao_Paulo")
+	now := time.Date(2026, 12, 8, 15, 0, 0, 0, sp).UTC()
+	s.SetClock(func() time.Time { return now })
+	c := newAPIUser(t, h, "alice")
+
+	var me apiUser
+	c.json("GET", "/me", nil, http.StatusOK, &me)
+	if me.OnceClear != string(store.OnceClearNextDay) || me.HideDoneRecurring {
+		t.Fatalf("default me = %+v", me)
+	}
+
+	var once apiGoal
+	c.json("POST", "/goals", map[string]any{"title": "Passport", "kind": "once", "points": 25}, http.StatusCreated, &once)
+	var gr struct {
+		Goal   apiGoal   `json:"goal"`
+		Points apiPoints `json:"points"`
+	}
+	c.json("POST", "/goals/"+itoa64(once.ID)+"/complete", nil, http.StatusOK, &gr)
+	wantExp := time.Date(2026, 12, 9, 0, 0, 0, 0, sp).Unix()
+	if !gr.Goal.Done || gr.Goal.PeriodEnd != 0 || gr.Goal.ExpiresAt != wantExp {
+		t.Fatalf("completed once goal = %+v, want expires_at=%d", gr.Goal, wantExp)
+	}
+
+	// Next local midnight: gone from /today, points preserved.
+	now = time.Date(2026, 12, 9, 0, 0, 0, 0, sp).UTC()
+	var today struct {
+		Points            apiPoints `json:"points"`
+		HideDoneRecurring bool      `json:"hide_done_recurring"`
+		Goals             []apiGoal `json:"goals"`
+	}
+	c.json("GET", "/today", nil, http.StatusOK, &today)
+	if len(today.Goals) != 0 || today.Points.Total != 25 || today.HideDoneRecurring {
+		t.Fatalf("next day today = %+v", today)
+	}
+
+	// PATCH /me: set once_clear=never and hide_done_recurring=true.
+	c.json("PATCH", "/me", map[string]any{"once_clear": "invalid"}, http.StatusBadRequest, nil)
+	c.json("PATCH", "/me", map[string]any{"once_clear": "never", "hide_done_recurring": true}, http.StatusOK, &me)
+	if me.OnceClear != "never" || !me.HideDoneRecurring {
+		t.Fatalf("updated me = %+v", me)
+	}
+	c.json("GET", "/today", nil, http.StatusOK, &today)
+	if len(today.Goals) != 1 || today.Goals[0].ExpiresAt != 0 || !today.HideDoneRecurring {
+		t.Fatalf("after never+hide today = %+v", today)
+	}
+}

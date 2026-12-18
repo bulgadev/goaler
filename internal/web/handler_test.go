@@ -551,3 +551,82 @@ func TestLoginRevokesPreviousSession(t *testing.T) {
 		t.Fatalf("pre-login session should be revoked, got %d", r.Code)
 	}
 }
+
+func TestHideDoneRecurringAndOnceClearSettings(t *testing.T) {
+	s, h := newTestServer(t)
+	cookie := signUpAndCookie(t, h, "alice", "alice-password-1")
+
+	// Create once, daily, and weekly goals, then complete all three.
+	postForm(t, h, "/goals", url.Values{"title": {"Ship once"}, "kind": {"once"}, "points": {"50"}}, cookie)
+	postForm(t, h, "/goals", url.Values{"title": {"Daily walk"}, "kind": {"daily"}, "points": {"10"}}, cookie)
+	postForm(t, h, "/goals", url.Values{"title": {"Weekly sync"}, "kind": {"weekly"}, "points": {"20"}}, cookie)
+
+	u, err := s.UserByUsername("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Complete all three via HTTP toggle.
+	for _, id := range []string{"1", "2", "3"} {
+		rec := postForm(t, h, "/goals/"+id+"/toggle", url.Values{}, cookie)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("toggle %s status=%d", id, rec.Code)
+		}
+	}
+
+	// Initially all three appear and the Hide recurring button is shown.
+	req := httptest.NewRequest("GET", "/goals/list", nil)
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	body := rec.Body.String()
+	for _, want := range []string{"Ship once", "Daily walk", "Weekly sync", "Hide recurring"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("initial list missing %q:\n%s", want, body)
+		}
+	}
+
+	// Toggle hide-recurring ON: hides daily & weekly, keeps completed once goal!
+	rec = postForm(t, h, "/goals/hide-recurring", url.Values{}, cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("hide-recurring status=%d", rec.Code)
+	}
+	body = rec.Body.String()
+	if !strings.Contains(body, "Ship once") {
+		t.Fatalf("completed once goal should stay visible when recurring are hidden:\n%s", body)
+	}
+	if strings.Contains(body, "Daily walk") || strings.Contains(body, "Weekly sync") {
+		t.Fatalf("completed daily/weekly goals should be hidden:\n%s", body)
+	}
+	if !strings.Contains(body, "Show recurring (2)") {
+		t.Fatalf("expected Show recurring (2) button:\n%s", body)
+	}
+
+	// Toggle hide-recurring OFF: shows all three again.
+	rec = postForm(t, h, "/goals/hide-recurring", url.Values{}, cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unhide status=%d", rec.Code)
+	}
+	body = rec.Body.String()
+	for _, want := range []string{"Ship once", "Daily walk", "Weekly sync", "Hide recurring"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("unhidden list missing %q:\n%s", want, body)
+		}
+	}
+
+	// Settings: update once_clear via /settings/profile and reject invalid values.
+	rec = postForm(t, h, "/settings/profile", url.Values{
+		"email": {""}, "timezone": {"UTC"}, "once_clear": {"7d"},
+	}, cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("save once_clear status=%d", rec.Code)
+	}
+	if oc, err := s.OnceClear(u.ID); err != nil || oc != store.OnceClear7Days {
+		t.Fatalf("OnceClear = %q, %v; want 7d", oc, err)
+	}
+	rec = postForm(t, h, "/settings/profile", url.Values{
+		"email": {""}, "timezone": {"UTC"}, "once_clear": {"bogus"},
+	}, cookie)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid once_clear status=%d, want 400", rec.Code)
+	}
+}

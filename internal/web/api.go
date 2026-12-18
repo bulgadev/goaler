@@ -211,7 +211,9 @@ type apiUser struct {
 	Timezone string `json:"timezone"`
 	Passcode bool   `json:"passcode"`
 	// RecoveryKeyPending: the current recovery key was never confirmed saved.
-	RecoveryKeyPending bool `json:"recovery_key_pending"`
+	RecoveryKeyPending bool   `json:"recovery_key_pending"`
+	OnceClear          string `json:"once_clear"`
+	HideDoneRecurring  bool   `json:"hide_done_recurring"`
 }
 
 type apiPoints struct {
@@ -229,6 +231,8 @@ type apiGoal struct {
 	// Unix seconds when Done/Count reset (local midnight / Monday), 0 = never.
 	// Lets a cached copy stop showing yesterday's state before it syncs.
 	PeriodEnd int64 `json:"period_end"`
+	// Unix seconds when a completed once goal drops off the list, 0 = never.
+	ExpiresAt int64 `json:"expires_at,omitempty"`
 	// Flag id (see tags in /today), null = no flag.
 	TagID *int64 `json:"tag_id"`
 }
@@ -276,16 +280,35 @@ func (h *handler) toAPIUser(u *store.User) apiUser {
 	if err != nil {
 		log.Printf("api recovery key pending: %v", err)
 	}
-	return apiUser{Username: u.Username, Email: u.Email, Timezone: u.Timezone, Passcode: h.auth.PINEnabled(u.ID),
-		RecoveryKeyPending: pending != ""}
+	onceClear, err := h.s.OnceClear(u.ID)
+	if err != nil {
+		log.Printf("api once_clear: %v", err)
+	}
+	hideRecurring, err := h.s.HideDoneRecurring(u.ID)
+	if err != nil {
+		log.Printf("api hide_done_recurring: %v", err)
+	}
+	return apiUser{
+		Username:           u.Username,
+		Email:              u.Email,
+		Timezone:           u.Timezone,
+		Passcode:           h.auth.PINEnabled(u.ID),
+		RecoveryKeyPending: pending != "",
+		OnceClear:          string(onceClear),
+		HideDoneRecurring:  hideRecurring,
+	}
 }
 
-func toAPIGoal(us *store.UserStore, g *store.Goal) apiGoal {
+func toAPIGoal(us *store.UserStore, g *store.Goal, onceClear store.OnceClear) apiGoal {
 	var end int64
 	if t := us.PeriodEnd(g.Kind); !t.IsZero() {
 		end = t.Unix()
 	}
-	out := apiGoal{ID: g.ID, Title: g.Title, Kind: g.Kind, Points: g.Points, Done: g.Done, Count: g.CountToday, PeriodEnd: end}
+	var exp int64
+	if t := us.OnceExpiresAt(g, onceClear); !t.IsZero() {
+		exp = t.Unix()
+	}
+	out := apiGoal{ID: g.ID, Title: g.Title, Kind: g.Kind, Points: g.Points, Done: g.Done, Count: g.CountToday, PeriodEnd: end, ExpiresAt: exp}
 	if g.TagID != 0 {
 		out.TagID = &g.TagID
 	}
@@ -491,8 +514,10 @@ func (h *handler) apiMe(w http.ResponseWriter, r *http.Request) {
 func (h *handler) apiUpdateMe(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	var in struct {
-		Email    *string `json:"email"`
-		Timezone *string `json:"timezone"`
+		Email             *string `json:"email"`
+		Timezone          *string `json:"timezone"`
+		OnceClear         *string `json:"once_clear"`
+		HideDoneRecurring *bool   `json:"hide_done_recurring"`
 	}
 	if !decode(w, r, &in) {
 		return
@@ -512,10 +537,27 @@ func (h *handler) apiUpdateMe(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "bad_request", "Invalid timezone.")
 		return
 	}
-	updated, err := h.userStore(r).UpdateProfile(email, tz)
+	if in.OnceClear != nil && !store.OnceClear(strings.TrimSpace(*in.OnceClear)).Valid() {
+		apiError(w, http.StatusBadRequest, "bad_request", "Invalid setting for completed one-time goals.")
+		return
+	}
+	us := h.userStore(r)
+	updated, err := us.UpdateProfile(email, tz)
 	if err != nil {
 		apiFail(w, r, err)
 		return
+	}
+	if in.OnceClear != nil {
+		if err := us.SetOnceClear(store.OnceClear(strings.TrimSpace(*in.OnceClear))); err != nil {
+			apiFail(w, r, err)
+			return
+		}
+	}
+	if in.HideDoneRecurring != nil {
+		if err := us.SetHideDoneRecurring(*in.HideDoneRecurring); err != nil {
+			apiFail(w, r, err)
+			return
+		}
 	}
 	writeJSON(w, http.StatusOK, h.toAPIUser(updated))
 }
@@ -652,19 +694,37 @@ func (h *handler) apiToday(w http.ResponseWriter, r *http.Request) {
 		apiFail(w, r, err)
 		return
 	}
+	onceClear, err := us.OnceClear()
+	if err != nil {
+		apiFail(w, r, err)
+		return
+	}
+	hideRecurring, err := us.HideDoneRecurring()
+	if err != nil {
+		apiFail(w, r, err)
+		return
+	}
 	out := struct {
 		Points apiPoints `json:"points"`
 		// Unix seconds of the next local midnight, when points.today resets.
-		DayEnd int64     `json:"day_end"`
-		Goals  []apiGoal `json:"goals"`
-		Tags   []apiTag  `json:"tags"`
-		Notes  []apiNote `json:"notes"`
-	}{Points: pts, DayEnd: us.PeriodEnd(store.KindDaily).Unix(), Goals: []apiGoal{}, Tags: []apiTag{}, Notes: []apiNote{}}
+		DayEnd            int64     `json:"day_end"`
+		HideDoneRecurring bool      `json:"hide_done_recurring"`
+		Goals             []apiGoal `json:"goals"`
+		Tags              []apiTag  `json:"tags"`
+		Notes             []apiNote `json:"notes"`
+	}{
+		Points:            pts,
+		DayEnd:            us.PeriodEnd(store.KindDaily).Unix(),
+		HideDoneRecurring: hideRecurring,
+		Goals:             []apiGoal{},
+		Tags:              []apiTag{},
+		Notes:             []apiNote{},
+	}
 	for _, t := range tags {
 		out.Tags = append(out.Tags, apiTag{ID: t.ID, Name: t.Name, Color: t.Color, Hidden: t.Hidden})
 	}
 	for _, g := range goals {
-		out.Goals = append(out.Goals, toAPIGoal(us, g))
+		out.Goals = append(out.Goals, toAPIGoal(us, g, onceClear))
 	}
 	for _, n := range notes {
 		out.Notes = append(out.Notes, toAPINote(n))
@@ -746,7 +806,7 @@ func (h *handler) apiCreateGoal(w http.ResponseWriter, r *http.Request) {
 	if g, ok = in.applyTag(w, r, us, g); !ok {
 		return
 	}
-	writeJSON(w, http.StatusCreated, toAPIGoal(us, g))
+	writeJSON(w, http.StatusCreated, toAPIGoal(us, g, store.OnceClearNever))
 }
 
 func (h *handler) apiUpdateGoal(w http.ResponseWriter, r *http.Request) {
@@ -786,10 +846,15 @@ func (h *handler) writeGoalAndPoints(w http.ResponseWriter, r *http.Request, us 
 		apiFail(w, r, err)
 		return
 	}
+	onceClear, err := us.OnceClear()
+	if err != nil {
+		apiFail(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, struct {
 		Goal   apiGoal   `json:"goal"`
 		Points apiPoints `json:"points"`
-	}{toAPIGoal(us, g), pts})
+	}{toAPIGoal(us, g, onceClear), pts})
 }
 
 func (h *handler) apiDeleteGoal(w http.ResponseWriter, r *http.Request) {

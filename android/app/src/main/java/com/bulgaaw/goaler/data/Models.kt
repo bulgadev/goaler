@@ -13,7 +13,20 @@ data class User(
     val passcode: Boolean = false,
     /** The account's recovery key was issued but never confirmed saved. */
     @SerialName("recovery_key_pending") val recoveryKeyPending: Boolean = false,
+    @SerialName("once_clear") val onceClear: String = "next_day",
+    @SerialName("hide_done_recurring") val hideDoneRecurring: Boolean = false,
 )
+
+val onceClearOptions = listOf(
+    "next_day" to "Next day",
+    "3d" to "After 3 days",
+    "7d" to "After 7 days",
+    "30d" to "After 30 days",
+    "never" to "Never",
+)
+
+fun onceClearLabel(value: String): String =
+    onceClearOptions.firstOrNull { it.first == value }?.second ?: "Next day"
 
 /**
  * A new session. [recoveryKey] is set only when the server just issued one
@@ -51,6 +64,8 @@ data class Goal(
     val count: Int = 0,
     // Unix seconds when done/count reset; 0 = never.
     @SerialName("period_end") val periodEnd: Long = 0,
+    // Unix seconds when a completed once goal drops off the list; 0 = never.
+    @SerialName("expires_at") val expiresAt: Long = 0,
 )
 
 @Serializable
@@ -67,6 +82,7 @@ data class Note(
 data class Today(
     val points: Points = Points(),
     @SerialName("day_end") val dayEnd: Long = 0,
+    @SerialName("hide_done_recurring") val hideDoneRecurring: Boolean = false,
     val goals: List<Goal> = emptyList(),
     val notes: List<Note> = emptyList(),
 )
@@ -144,16 +160,18 @@ data class ApiErrorBody(val error: String = "", val message: String = "")
 @Serializable
 data class ConflictBody(val error: String = "", val message: String = "", val doc: Doc? = null)
 
-/** Drops done/count (and today's points) whose period ended since this copy was fetched. */
+/** Drops done/count (and today's points) whose period ended, and removes expired done once goals. */
 fun Today.fresh(nowSec: Long): Today {
-    val stale = goals.any { it.periodEnd in 1..nowSec } || dayEnd in 1..nowSec
+    val stale = goals.any { it.periodEnd in 1..nowSec || it.expiresAt in 1..nowSec } || dayEnd in 1..nowSec
     if (!stale) return this
     return copy(
         points = if (dayEnd in 1..nowSec) points.copy(today = 0) else points,
-        goals = goals.map { if (it.periodEnd in 1..nowSec) it.copy(done = false, count = 0) else it },
+        goals = goals
+            .filterNot { it.expiresAt in 1..nowSec }
+            .map { if (it.periodEnd in 1..nowSec) it.copy(done = false, count = 0) else it },
     )
 }
 
 /** Next instant (unix seconds) when fresh() would change something, or null. */
 fun Today.nextReset(nowSec: Long): Long? =
-    (goals.map { it.periodEnd } + dayEnd).filter { it > nowSec }.minOrNull()
+    (goals.flatMap { listOf(it.periodEnd, it.expiresAt) } + dayEnd).filter { it > nowSec }.minOrNull()
