@@ -51,7 +51,7 @@ func (svc *Service) newMCPServer(allowWrite bool) *sdkmcp.Server {
 		Name:    "goaler",
 		Version: "1.0.0",
 	}, &sdkmcp.ServerOptions{
-		Instructions: "Goaler personal goals, sticky notes, and rich-text docs (represented as Markdown). Use get_today for daily overview, list_docs and get_doc for long-form docs, and search to find items across goals, notes, and docs.",
+		Instructions: "Goaler personal goals, sticky notes, and rich-text docs (represented as Markdown). Use get_today for daily overview, list_docs and get_doc for long-form docs, search to find items across goals, notes, and docs, and get_image to see images in notes and docs.",
 	})
 	svc.registerReadTools(s)
 	if allowWrite {

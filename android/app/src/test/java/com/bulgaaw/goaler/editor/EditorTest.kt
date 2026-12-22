@@ -193,4 +193,50 @@ class EditorTest {
         e.toggleType("bullet") // parent becomes a paragraph
         assertEquals(listOf(0, 0, 1), e.blocks.map { it.indent })
     }
+
+    private val pic = Block(type = "image", imageId = "abcdefghijklmnopqrstuv", alt = "cat", width = 640, height = 480)
+
+    @Test fun imageSurvivesLoadAndLeavesALineToType() {
+        val e = ed(pic)
+        assertEquals(listOf(pic, Block("p")), e.snapshot())
+        assertEquals(e.blocks[1].key, e.firstText()?.key)
+    }
+
+    @Test fun insertImageSplitsTheParagraph() {
+        val e = ed(Block("p", "hello world", spans = listOf(Span(6, 11, i = true))))
+        e.insertImage(e.blocks[0].key to 6, pic)
+        assertEquals(listOf("p:hello ", "image:", "p:world"), e.shape())
+        assertEquals(listOf(Span(0, 5, i = true)), e.snapshot()[2].spans)
+        assertEquals(e.blocks[2].key to 0, e.focusTarget)
+        assertEquals(1, e.rev)
+    }
+
+    @Test fun insertImageAtTheEdges() {
+        val e = ed(Block("h1", "a"))
+        e.insertImage(e.blocks[0].key to 0, pic)
+        assertEquals(listOf("image:", "h1:a"), e.shape())
+        e.insertImage(null, pic) // the cursor is gone: at the end
+        assertEquals(listOf("image:", "h1:a", "image:", "p:"), e.shape())
+        val list = ed(Block("bullet", "a"))
+        list.insertImage(list.blocks[0].key to 1, pic)
+        assertEquals(listOf("bullet:a", "image:", "bullet:"), list.shape())
+    }
+
+    @Test fun backspaceSelectsAnImageThenRemovesIt() {
+        val e = ed(Block("p", "a"), pic, Block("p", "b"))
+        e.backspaceAtStart(2)
+        assertEquals(e.blocks[1].key, e.selected)
+        assertEquals(0, e.rev)
+        e.backspaceAtStart(2)
+        assertEquals(listOf("p:a", "p:b"), e.shape())
+        assertNull(e.selected)
+    }
+
+    @Test fun removeImageKeepsTheRest() {
+        val e = ed(Block("p", "a"), pic, pic)
+        e.removeImage(e.blocks[1])
+        assertEquals(listOf("p:a", "image:", "p:"), e.shape())
+        e.removeImage(e.blocks[0]) // not an image
+        assertEquals(3, e.blocks.size)
+    }
 }

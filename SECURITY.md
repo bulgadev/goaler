@@ -1,6 +1,6 @@
 # Goaler Security Design: Encryption at Rest
 
-This document describes how Goaler protects user data stored on the server, what that protection does and does not cover, and why the design looks the way it does. It is written against the code in `internal/vault`, `internal/store`, `internal/auth` and `internal/web`; where this document and the code disagree, the code is authoritative and this document has a bug.
+This document describes how Goaler protects user data stored on the server, what that protection does and does not cover, and why the design looks the way it does. It is written against the code in `internal/vault`, `internal/store`, `internal/imaging`, `internal/auth` and `internal/web`; where this document and the code disagree, the code is authoritative and this document has a bug.
 
 To report a vulnerability, open a private security advisory on the GitHub repository rather than a public issue.
 
@@ -8,7 +8,7 @@ To report a vulnerability, open a private security advisory on the GitHub reposi
 
 ## 1. Overview and key hierarchy
 
-Goaler uses **session-wrapped per-user encryption at rest**. Every account has its own random 256-bit **data-encryption key (DEK)**. All personal content (goal titles, sticky notes, folder names, rich-text docs, calendar events, email address) is encrypted under that DEK before it reaches SQLite. The DEK itself is never stored in the clear. It is stored only *wrapped* (encrypted) under key-encryption keys (KEKs) that come from secrets the server does not keep: the user's password, the user's recovery key, and each live session's bearer token.
+Goaler uses **session-wrapped per-user encryption at rest**. Every account has its own random 256-bit **data-encryption key (DEK)**. All personal content (goal titles, sticky notes, folder names, rich-text docs, images, calendar events, email address) is encrypted under that DEK before it reaches SQLite or, for image files, the disk. The DEK itself is never stored in the clear. It is stored only *wrapped* (encrypted) under key-encryption keys (KEKs) that come from secrets the server does not keep: the user's password, the user's recovery key, and each live session's bearer token.
 
 ```
                         ┌───────────────────────────── stored in users.password_hash ─────────┐
@@ -26,6 +26,7 @@ Goaler uses **session-wrapped per-user encryption at rest**. Every account has i
                                                                          XChaCha20-Poly1305, AAD = goaler:v1:user:<uid>:<table>:<column>:<row>
                                                                                                                                      │
                                                        users.email · goals.title · notes.title/body · folders.name · docs.title/content
+                                                       images.meta · image files (blobs/)
 ```
 
 What is on disk per user:
@@ -79,6 +80,7 @@ Every ciphertext is authenticated together with a context string it does not con
 | Purpose | AAD |
 |---|---|
 | Field value | `goaler:v1:user:<user_id>:<table>:<column>:<row_id>` |
+| Image file, thumbnail file, image metadata | `goaler:v1:user:<user_id>:images:<blob\|thumb\|meta>:<image_id>` |
 | DEK wrapped by password | `goaler:v1:dek:pw:user:<user_id>` |
 | DEK wrapped by recovery key | `goaler:v1:dek:recovery:user:<user_id>` |
 | DEK wrapped by a session | `goaler:v1:dek:sess:user:<user_id>:<session_id>` |
@@ -86,11 +88,21 @@ Every ciphertext is authenticated together with a context string it does not con
 
 AEAD encryption alone gives confidentiality and integrity *of each blob*. Without AAD, someone with write access to the database could still move valid ciphertexts around: copy note 12's body into note 7, swap a doc's title and content, re-point a row's `user_id`, or graft one session's wrapped key onto another session. With the AAD bound to (owner, table, column, row), every one of those moves fails authentication. The tests in `internal/store/crypt_test.go` (`TestCiphertextSwapsAreRejected`) and `internal/auth/keys_test.go` (`TestTamperedSessionWrapIsRejected`) exercise exactly these attacks.
 
-New rows get their row id from SQLite's `AUTOINCREMENT`, which only exists after the `INSERT`. Creates therefore run `INSERT` (placeholder) followed by `UPDATE` (ciphertext bound to the new id) inside **one transaction**. No row is ever committed unencrypted, and no ciphertext is ever bound to the wrong id.
+New rows get their row id from SQLite's `AUTOINCREMENT`, which only exists after the `INSERT`. Creates therefore run `INSERT` (placeholder) followed by `UPDATE` (ciphertext bound to the new id) inside **one transaction**. No row is ever committed unencrypted, and no ciphertext is ever bound to the wrong id. Images need no such step: their id is 128 random bits chosen before anything is written, so the files and the metadata are bound to it from the first write.
 
 ### Versioned envelopes
 
 Ciphertexts are stored as `enc:v1:<base64url(nonce ‖ ciphertext ‖ tag)>`. The prefix names the format, so a future change (a new cipher, key rotation metadata, compression) can introduce `enc:v2:` and migrate row by row while `v1` rows stay readable. The prefix is **never trusted for decisions**: reads always decrypt and authenticate, and there is no "looks like plaintext, return as-is" fallback. A plaintext value injected into an encrypted column, or a field blanked to `''`, fails loudly instead of being displayed. For the same reason, empty strings are encrypted too: "this note has no title" is authenticated like any other value, and the read path has no plaintext branch.
+
+### Binary envelopes (image files)
+
+Image files use the same cipher through `vault.SealBytes` and `vault.OpenBytes`, but are stored as raw bytes instead of base64 text, which would add a third to their size:
+
+```
+0x01 ‖ nonce (24 B) ‖ ciphertext ‖ tag (16 B)
+```
+
+The first byte is the format version, the counterpart of `enc:v1:`. As with strings, there is no plaintext fallback: a file with another first byte, a truncated file, or one that fails authentication is an error. The all-zero key check applies too. The AAD names the owner, the image id and the part, so a file renamed to another image's name, copied to another user, or a thumbnail put in place of the full image fails to decrypt.
 
 ### Recovery keys
 
@@ -114,7 +126,7 @@ This is best-effort: Go's garbage collector can copy heap objects, and strings b
 
 ## 3. Data classification
 
-Every column in `goaler.db`:
+The columns in `goaler.db`:
 
 | Table | Column | Stored as | Why |
 |---|---|---|---|
@@ -135,10 +147,24 @@ Every column in `goaler.db`:
 | | `name` | **encrypted** | Content. Sorted in Go after decryption |
 | `docs` | `id`, `user_id`, `folder_id`, `version`, `created_at`, `updated_at` | plaintext | Ordering and optimistic concurrency (`version`) |
 | | `title`, `content` | **encrypted** | Content. HTML is sanitized *before* encryption |
+| `images` | `id`, `user_id`, `size_bytes`, `has_thumb`, `created_at`, `orphaned_at` | plaintext | Quota sums and cleanup run in SQL without a key. The id is random |
+| | `meta` (type, width and height of the image and its thumbnail) | **encrypted** | Describes content. Only needed with the user present |
+| `note_images` | `note_id`, `image_id`, `position` | plaintext | Which sticky note shows which images, in which order. Lets cleanup find unused images without a key |
+| `doc_images` | `doc_id`, `image_id` | plaintext | The same for docs. Rebuilt from the sanitized HTML on every save |
 | `events` | `id`, `user_id`, `color`, `recur`, `created_at`, `updated_at` | plaintext | Display only. `recur` (weekly, monthly, yearly) says how often, not when |
 | | `title`, `day`, `time_of_day` | **encrypted** | Content. A schedule is personal, so the date and time are sealed too; the month view decrypts the user's events and filters them in Go |
 | `settings` | `user_id`, `key` | plaintext | |
 | | `value` (`pin_hash`, `pin_fails`, `recovery_key_pending`, `calendar_enabled`) | bcrypt hash / counter / key ID / on-off flag | See below and §2 "Recovery keys" |
+
+Outside `goaler.db`, in the blob directory (`-blob-dir`, by default `blobs/` beside the database):
+
+| File | Stored as | Why |
+|---|---|---|
+| `<first 2 characters of id>/<id>.enc` | **encrypted** (`SealBytes`) | The image |
+| `<first 2 characters of id>/<id>.thumb.enc` | **encrypted** (`SealBytes`) | Its thumbnail. Absent when the image is small enough to be its own |
+| `.tmp/up-*` | **encrypted** | A file being written. It is sealed before it is written, then renamed into place |
+
+Directories are created `0700` and files `0600`. Images live outside SQLite because the database has a single connection and runs `VACUUM` in memory, so large blobs would stall and bloat it. No plaintext image is ever written to disk, including during an upload (see §5, "Images").
 
 **Why the passcode is not encrypted or part of the key hierarchy.** The optional 4-digit passcode has about 13 bits of entropy. No KDF can make that into a meaningful key, and its bcrypt hash can be brute-forced offline in seconds by anyone holding the database. It is therefore deliberately an *access gate* in front of an already-unlocked session, not a secret protecting data. Its strength comes from three things: unlock state lives only in server memory and a browser-session cookie; misses are throttled; and the 10th consecutive miss deletes every session row, which destroys every session-wrapped copy of the DEK (see §5). Knowing the passcode gives an attacker nothing without a session token.
 
@@ -163,7 +189,7 @@ For a self-hosted product whose clients are a server-rendered web UI, a thin des
 
 ### Protected against
 
-- **Leaked `goaler.db`, backups, disk snapshots, decommissioned disks.** Content columns are ciphertext. Unwrapping any DEK requires a user's password (Argon2id-hardened, per-user salt), their 256-bit recovery key, or a live session token, and none of these is on disk.
+- **Leaked `goaler.db`, image files, backups, disk snapshots, decommissioned disks.** Content columns and image files are ciphertext. Unwrapping any DEK requires a user's password (Argon2id-hardened, per-user salt), their 256-bit recovery key, or a live session token, and none of these is on disk.
 - **SQL injection / query-level data exfiltration.** An injected `SELECT` returns ciphertext. DEKs exist only in request memory, never in the database.
 - **Offline server or host compromise.** An attacker who images a powered-off server, or reads the volume without running Goaler, gets the same result as with a leaked file.
 - **Administrator snooping on offline accounts.** An operator browsing the database (or running an altered binary) cannot read the data of users who have no live session. Signed-out users, users whose sessions expired, and users locked out by the 10-miss passcode rule have no unwrappable copy of their DEK on the server.
@@ -174,7 +200,8 @@ For a self-hosted product whose clients are a server-rendered web UI, a thin des
 
 - **A live, compromised server or malicious operator.** Code running on the server while users are active sees the DEKs and plaintext of every request it serves. It can also capture passwords at login or recovery keys at recovery, and with them unwrap DEKs at will. Defending against the server is what E2EE does, and it is the explicit trade-off above. Mitigations here are operational: hardened host, read-only container, reviewed deploys.
 - **A compromised client holding a valid session token.** The token *is* a key. Malware that reads a browser's cookies, the desktop client's `client.json` (`0600`), or the Android keystore can act as that user and read their data through the server until the session is revoked (sign out, password change, recovery, or 10 wrong passcodes).
-- **Metadata and traffic analysis.** Usernames, timezones, row counts, timestamps (`created_at`, `updated_at`, `completed_at`), goal kinds and point values, note colors and pins, folder tree shape, doc versions, and **ciphertext lengths** (which reveal approximate content lengths) are all visible. Padding was not added. A one-word note and a 10 KB doc remain distinguishable.
+- **Metadata and traffic analysis.** Usernames, timezones, row counts, timestamps (`created_at`, `updated_at`, `completed_at`), goal kinds and point values, note colors and pins, folder tree shape, doc versions, how many images a user has, their file sizes and which note or doc shows them, and **ciphertext lengths** (which reveal approximate content lengths) are all visible. Padding was not added. A one-word note and a 10 KB doc remain distinguishable.
+- **Deleted or rolled-back files.** Someone with write access to the disk can delete an image file, or put back an older copy of the whole data directory. A missing file shows as a missing image. Tampering with a file's contents is detected.
 - **Pre-upgrade copies.** Backups, snapshots or replicas taken before an account's first post-upgrade login hold that account's plaintext. Rotate them. Inside the live file, both the upgrade and the first start of this release scrub old plaintext, including records deleted or edited before the upgrade (see §5, "Plaintext scrubbing"). The filesystem or SSD underneath may still hold old blocks. That is outside SQLite's reach. Use full-disk encryption on the host.
 - **Username enumeration through not-yet-upgraded accounts.** See §2 "Timing". This applies only to legacy accounts that have not signed in since the upgrade.
 - **Weak passwords.** Argon2id raises the cost of offline guessing; it cannot make a dictionary password strong. The minimum length is 8.
@@ -258,6 +285,26 @@ Accounts that never sign in again stay plaintext until they do. Operators who wa
 - `-claim-legacy-to <user>` moves pre-multi-user rows (`user_id = 0`) into an account. For an encrypted account it requires `GOALER_USER_PASSWORD`, unwraps the DEK, and encrypts the claimed rows in the same transaction. For a not-yet-upgraded account the rows stay plaintext and are encrypted with the rest on its first login. Inside its transaction the claim re-reads the account's encryption state. If the account was upgraded after the lookup, it returns `ErrConflict` rather than attaching plaintext rows to an encrypted account.
 - `-vacuum` runs `store.ScrubFreePages` (VACUUM + WAL truncate) and exits. Run it after removing dormant accounts, or any time you want the file rebuilt without free pages.
 
+### Images (`internal/imaging`, `internal/store/images.go`)
+
+**Upload** (`POST /images` on the web, `POST /api/v1/images` for the apps):
+
+1. The multipart body is read into memory only, up to 10 MiB. `ParseMultipartForm` is not used, because it can spill uploads to a temp directory in plaintext.
+2. The type is detected from the bytes; the client's file name and content type are ignored. Only JPEG, PNG, GIF and WebP pass. SVG, HTML and everything else is refused.
+3. Dimensions are checked before any pixel is decoded (at most 8192 px per edge and 25 megapixels, and for GIFs at most 1000 frames and 250 megapixels over all frames), so a small file cannot expand into gigabytes. At most 4 images are processed at once, and a decoder panic is caught and treated as a broken image.
+4. **Metadata is stripped.** The image is decoded, turned upright from its EXIF orientation, scaled down to at most 2048 px, and encoded again as JPEG (quality 85) or, with transparency, PNG. Only pixels survive: EXIF (including GPS position, camera and time), XMP, comments, color profiles, embedded thumbnails and trailing data are gone. Animated GIFs up to 5 MiB are the one exception to re-encoding: their frames are checked and copied block by block, leaving out comments, application data and anything after the trailer.
+5. The image and its thumbnail are sealed with the request's DEK, written to `.tmp/`, synced and renamed into place. Then the `images` row is inserted, in a transaction that also checks the per-user quota (`-max-user-storage`, 500 MiB by default).
+
+**Reading.** `GET /images/{id}` (session cookie, passcode gate) and `GET /api/v1/images/{id}` (Bearer token) look the image up by id *and* owner, so another user's id answers `404`. Responses carry the stored type, `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; sandbox` and `Cross-Origin-Resource-Policy: same-origin`. The web response is cached privately by the browser for a day and varies on the cookie. With a passcode set it is `no-store`, so a locked screen leaves no pictures in the browser cache.
+
+**In docs.** The sanitizer keeps an `<img>` only if its source is exactly `/images/<id>` and the image belongs to the user, and rewrites it to one fixed form. External images, `data:` URLs and other users' ids are dropped, so opening a note never contacts another site.
+
+**Cleanup without a key.** An image that no note or doc refers to any more, or was uploaded and never saved, gets a time in `orphaned_at`. `store.CollectImages` runs at startup and every 6 hours. It deletes images unreferenced for over 24 hours, and files that belong to no `images` row and are over an hour old (left by a crash mid-upload or a deleted user). It works from the plaintext link tables, ids and timestamps, so it needs no DEK and covers users who are signed out. The delay leaves room to undo a deletion. Until then the image stays on disk, encrypted, and counts toward the quota.
+
+**On devices.** The Android app keeps images it has shown in its app-private storage (up to 200 MB), unencrypted apart from the device's own storage encryption, and clears them on sign-in and sign-out. The desktop client keeps them in memory only.
+
+**Backups** need the blob directory as well as `goaler.db`. Files without the database cannot be decrypted; a database without the files shows its notes with missing images.
+
 ### Remote MCP, OAuth 2.1, and Personal Access Tokens (`internal/mcp`)
 Remote MCP access is **off by default per account** (enabled explicitly in Settings → MCP & AI Agents) and can also be disabled server-wide with `-enable-mcp=false` / `GOALER_ENABLE_MCP=false` (which removes `/mcp`, `/oauth/*`, and `/.well-known/oauth-*` completely).
 
@@ -298,6 +345,13 @@ Remote MCP access is **off by default per account** (enabled explicitly in Setti
 | Web + API end-to-end (signup key page, `/recover`, settings regeneration, legacy upgrade, `no-store`) | `internal/web/crypto_test.go`: `TestSignupShowsRecoveryKeyAndEncryptsData`, `TestRecoverWithKeyWeb`, `TestSettingsRegenerateRecoveryKey`, `TestLegacyLoginUpgradesAndShowsRecoveryKey`, `TestAPIRecoveryKeyFlows`, `TestAPILegacyLoginReturnsRecoveryKey` |
 | Acknowledgement form, banner, CSRF, local-only `next`, stale key IDs, API ack, older app caught by the web banner | `TestRecoveryKeyAckAndBanner`, `TestAckRedirectStaysOnSite`, `TestAPIRecoveryKeyAck`, `TestOldAppLegacyLoginIsCaughtByWebBanner` |
 | Server-side passcode lockout (web and API) | `internal/auth: TestPINSignOutAfterTooManyMisses`, `TestConcurrentPINGuessesCannotBypassLockout`; `internal/web: TestAPIPasscodeCheck` |
+| `SealBytes` / `OpenBytes`: format, round trip, wrong key, wrong AAD, tampering | `internal/vault: TestSealBytes` |
+| Image files and metadata encrypted on disk, scoped to owner, swaps rejected | `internal/store: TestImageStoredEncryptedAndScoped` |
+| EXIF orientation applied, metadata stripped (also from animated GIFs) | `internal/imaging: TestOrientationAppliedAndMetadataStripped`, `TestWebPOrientation`, `TestAnimatedGIF` |
+| SVG and other non-images, decompression bombs refused; failed uploads leave no files | `TestRejectsNonImages`, `TestRejectsDecompressionBombs`, `internal/store: TestImageRejectionsLeaveNothing` |
+| Docs show only the user's own uploaded images | `TestDocImagesSyncAndForeignReferences`, `TestSanitizeImages` |
+| Cleanup of unused images and stray files without a key | `TestCollectImages` |
+| Image endpoints: access control, headers, errors | `internal/web: TestWebImageUploadAndServe`, `TestImageUploadErrors`, `TestAPIImages` |
 | Idempotency cache holds only ciphertext | `TestIdempotencyCacheHoldsOnlyCiphertext` |
 
 Run everything with `make test` (`templ generate`, `go vet`, `go test`) and `go test -race ./...`. The Android client's wire-model tests are in `android/app/src/test/.../data/ModelsTest.kt` (`./gradlew testDebugUnitTest`).

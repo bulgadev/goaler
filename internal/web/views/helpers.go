@@ -128,6 +128,9 @@ func boolStr(b bool) string {
 	return "false"
 }
 
+// maxCardImages is how many of a sticky note's images its card shows.
+const maxCardImages = 4
+
 func noteBody(n *store.Note) string {
 	if n == nil {
 		return ""

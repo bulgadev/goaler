@@ -59,6 +59,9 @@ type recorder struct {
 	buf    bytes.Buffer
 }
 
+// Unwrap lets http.ResponseController reach the connection.
+func (r *recorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
+
 func (r *recorder) WriteHeader(s int) {
 	if r.status == 0 {
 		r.status = s

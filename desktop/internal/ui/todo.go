@@ -2,6 +2,7 @@ package ui
 
 import (
 	"image"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -400,10 +401,15 @@ func (s *todoScreen) noteCard(gtx C, n api.Note) D {
 	if c.card.Clicked(gtx) {
 		s.u.openNoteDialog(&n)
 	}
+	hasText := n.Title != "" || n.Body != ""
 	hover := c.lift.Animate(gtx, b2f(c.card.Hovered() || c.pin.Hovered()), 160*time.Millisecond)
 	bg := noteColor(n.Color)
+	rad := gtx.Dp(8)
+	strip, sd := rec(gtx, func(gtx C) D { return s.u.noteImages(gtx, n.Images) })
 	content, d := rec(gtx, func(gtx C) D {
-		gtx.Constraints.Min.Y = gtx.Dp(64)
+		if !hasText && len(n.Images) > 0 {
+			return D{}
+		}
 		return layout.Inset{Top: 12, Bottom: 12, Left: 16, Right: 16}.Layout(gtx, func(gtx C) D {
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx C) D {
@@ -429,11 +435,15 @@ func (s *todoScreen) noteCard(gtx C, n api.Note) D {
 			)
 		})
 	})
-	size := image.Pt(gtx.Constraints.Max.X, d.Size.Y)
+	size := image.Pt(gtx.Constraints.Max.X, sd.Size.Y+d.Size.Y)
 	r := image.Rectangle{Max: size}
-	rad := gtx.Dp(8)
 	shadow(gtx, r, rad, shadowCard, hover)
 	rrect(gtx, r, rad, bg)
+	if len(n.Images) > 0 {
+		cl := clipRRect(gtx, r, rad)
+		strip.Add(gtx.Ops)
+		cl.Pop()
+	}
 	if n.Color == "" || n.Color == "default" {
 		border(gtx, r, rad, gtx.Dp(1), cLine)
 	}
@@ -443,7 +453,7 @@ func (s *todoScreen) noteCard(gtx C, n api.Note) D {
 		pointerDefault(gtx)
 		return D{Size: size}
 	})
-	content.Add(gtx.Ops)
+	at(gtx, image.Pt(0, sd.Size.Y), content)
 	// Pin: shown on hover or when pinned.
 	vis := max(hover, b2f(n.Pinned))
 	if vis > 0 {
@@ -453,7 +463,11 @@ func (s *todoScreen) noteCard(gtx C, n api.Note) D {
 				ic = icPinFilled
 			}
 			o := paint.PushOpacity(gtx.Ops, vis)
-			d := IconButton(gtx, &c.pin, ic, IconStyle{Size: 32, Color: cMuted, Hover: cInk})
+			st := IconStyle{Size: 32, Color: cMuted, Hover: cInk}
+			if len(n.Images) > 0 {
+				st.Color, st.Bg = cInk, withAlpha(cBg, .85)
+			}
+			d := IconButton(gtx, &c.pin, ic, st)
 			o.Pop()
 			return d
 		})
@@ -643,6 +657,11 @@ type noteDialog struct {
 	bg     [3]tween
 	focus  bool
 	done   bool
+
+	images  []*sheetImage
+	addImg  Btn
+	deleted bool
+	imgView Scroller
 }
 
 func (u *UI) openNoteDialog(n *api.Note) {
@@ -652,27 +671,42 @@ func (u *UI) openNoteDialog(n *api.Note) {
 		d.body.SetText(n.Body)
 		d.color = n.Color
 		d.pinned = n.Pinned
+		for _, img := range n.Images {
+			d.images = append(d.images, &sheetImage{img: img})
+		}
 	}
 	d.body.SetCaret(d.body.Len(), d.body.Len())
 	d.dlg = u.OpenDialog(&Dialog{Content: d.layout, Dismiss: d.finish})
 }
 
-// finish saves (an empty new note is dropped) and closes.
+// finish saves (an empty new note is dropped) and closes. With uploads still
+// running, the save waits for them.
 func (d *noteDialog) finish() {
 	if d.done {
 		return
 	}
 	d.done = true
+	d.u.CloseDialog(d.dlg)
+	if !d.uploading() {
+		d.save()
+	}
+}
+
+func (d *noteDialog) save() {
+	images := make([]api.Image, 0, len(d.images))
+	for _, si := range d.images {
+		images = append(images, si.img)
+	}
 	title, body := strings.TrimSpace(d.title.Text()), strings.TrimRight(d.body.Text(), " \n\t")
 	a := d.u.A
 	if d.n == nil {
-		if title != "" || body != "" {
-			a.SaveNote(0, title, body, d.color, d.pinned, func(bool) {})
+		if title != "" || body != "" || len(images) > 0 {
+			a.SaveNote(0, title, body, d.color, d.pinned, images, func(bool) {})
 		}
-	} else if title != d.n.Title || body != d.n.Body || d.color != d.n.Color || d.pinned != d.n.Pinned {
-		a.SaveNote(d.n.ID, title, body, d.color, d.pinned, func(bool) {})
+	} else if title != d.n.Title || body != d.n.Body || d.color != d.n.Color || d.pinned != d.n.Pinned ||
+		!slices.EqualFunc(images, d.n.Images, func(x, y api.Image) bool { return x.ID == y.ID }) {
+		a.SaveNote(d.n.ID, title, body, d.color, d.pinned, images, func(bool) {})
 	}
-	d.u.CloseDialog(d.dlg)
 }
 
 func (d *noteDialog) layout(gtx C) D {
@@ -690,8 +724,11 @@ func (d *noteDialog) layout(gtx C) D {
 	if d.close.Clicked(gtx) {
 		d.finish()
 	}
+	if d.addImg.Clicked(gtx) {
+		d.addImages()
+	}
 	if d.del.Clicked(gtx) && d.n != nil {
-		d.done = true
+		d.done, d.deleted = true, true
 		id := d.n.ID
 		d.u.A.DeleteNote(id, func(bool) {})
 		d.u.CloseDialog(d.dlg)
@@ -707,8 +744,12 @@ func (d *noteDialog) layout(gtx C) D {
 		d.bg[2].Animate(gtx, float32(target.B), 180*time.Millisecond),
 	)
 	maxBody := int(float32(d.u.win.Y) * .6)
+	if len(d.images) > 0 {
+		maxBody = int(float32(d.u.win.Y) * .3)
+	}
 	return sheet(gtx, bg, func(gtx C) D {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+			layout.Rigid(d.imageList),
 			layout.Rigid(func(gtx C) D {
 				return layout.Inset{Top: 6, Bottom: 6}.Layout(gtx, func(gtx C) D {
 					return d.title.Layout(gtx, InputStyle{Bare: true, Size: 20, Weight: font.Medium})
@@ -735,6 +776,7 @@ func (d *noteDialog) layout(gtx C) D {
 							return layout.Flex{Alignment: layout.Middle}.Layout(gtx, kids...)
 						}),
 						layout.Flexed(1, func(gtx C) D { return D{Size: image.Pt(gtx.Constraints.Min.X, 0)} }),
+						layout.Rigid(func(gtx C) D { return IconButton(gtx, &d.addImg, icImage, IconStyle{}) }),
 						layout.Rigid(func(gtx C) D {
 							if d.n == nil {
 								return D{}

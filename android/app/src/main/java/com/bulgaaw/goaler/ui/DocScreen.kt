@@ -1,6 +1,9 @@
 package com.bulgaaw.goaler.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -38,6 +41,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -72,6 +76,8 @@ import com.bulgaaw.goaler.data.AppState
 import com.bulgaaw.goaler.data.Block
 import com.bulgaaw.goaler.data.Doc
 import com.bulgaaw.goaler.data.Draft
+import com.bulgaaw.goaler.data.NoteImage
+import com.bulgaaw.goaler.data.block
 import com.bulgaaw.goaler.data.isOffline
 import com.bulgaaw.goaler.editor.Attr
 import com.bulgaaw.goaler.editor.EBlock
@@ -229,6 +235,15 @@ fun DocScreen(state: AppState, nav: Nav, id: Long, fresh: Boolean) {
     val titleFocus = remember { FocusRequester() }
     val scope = rememberCoroutineScope()
     val clipboard = LocalClipboardManager.current
+    var uploading by remember { mutableIntStateOf(0) }
+    var openImage by remember { mutableStateOf<String?>(null) }
+    // Where the picked images go: the cursor when the picker opened.
+    var imageAt by remember { mutableStateOf<Pair<Long, Int>?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        uploading++
+        state.addDocImages(id, uris) { uploading-- }
+    }
 
     LaunchedEffect(id) {
         // Unsent draft > cached copy > server. Waits for any save still running for this note.
@@ -268,7 +283,13 @@ fun DocScreen(state: AppState, nav: Nav, id: Long, fresh: Boolean) {
     }
     DisposableEffect(id) {
         state.openDocs += id
+        val sink = { img: NoteImage ->
+            editor.insertImage(imageAt, img.block())
+            imageAt = editor.focusTarget // the next one goes after it
+        }
+        state.imageSinks[id] = sink
         onDispose {
+            if (state.imageSinks[id] === sink) state.imageSinks -= id
             saver.close()
             state.openDocs -= id
         }
@@ -283,7 +304,7 @@ fun DocScreen(state: AppState, nav: Nav, id: Long, fresh: Boolean) {
         Row(Modifier.fillMaxWidth().padding(4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconBtn(Ic.back, "Back", ::leave)
             Spacer(Modifier.weight(1f))
-            Text(saver.status, fontSize = 13.sp, color = C.faint, modifier = Modifier.padding(end = 8.dp))
+            Text(if (uploading > 0) "Uploading…" else saver.status, fontSize = 13.sp, color = C.faint, modifier = Modifier.padding(end = 8.dp))
             IconBtn(Ic.copy, "Copy as Markdown", {
                 scope.launch { state.call { docMarkdown(id) }?.let { clipboard.setText(AnnotatedString(it)) } }
             })
@@ -304,12 +325,12 @@ fun DocScreen(state: AppState, nav: Nav, id: Long, fresh: Boolean) {
                     onValueChange = { v ->
                         editor.editTitle(v.replace("\n", ""))
                         // Enter (hardware keys too) moves on to the body.
-                        if ('\n' in v) editor.blocks.firstOrNull()?.let { editor.focusTarget = it.key to 0 }
+                        if ('\n' in v) editor.firstText()?.let { editor.focusTarget = it.key to 0 }
                     },
                     textStyle = TextStyle(fontSize = 28.sp, lineHeight = 36.sp, fontWeight = FontWeight.Bold, color = C.ink),
                     cursorBrush = SolidColor(C.ink),
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Next),
-                    keyboardActions = KeyboardActions(onNext = { editor.blocks.firstOrNull()?.let { editor.focusTarget = it.key to 0 } }),
+                    keyboardActions = KeyboardActions(onNext = { editor.firstText()?.let { editor.focusTarget = it.key to 0 } }),
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp).focusRequester(titleFocus),
                     decorationBox = { inner ->
                         Box {
@@ -319,7 +340,7 @@ fun DocScreen(state: AppState, nav: Nav, id: Long, fresh: Boolean) {
                     },
                 )
                 editor.blocks.forEachIndexed { i, b ->
-                    androidx.compose.runtime.key(b.key) { BlockView(editor, b, i) }
+                    androidx.compose.runtime.key(b.key) { BlockView(state, editor, b, i) { openImage = it } }
                 }
                 // Tapping below the last block puts the cursor at its end.
                 Box(
@@ -331,10 +352,14 @@ fun DocScreen(state: AppState, nav: Nav, id: Long, fresh: Boolean) {
                         },
                 )
             }
-            if (editor.focused != null) Toolbar(editor)
+            if (editor.focused != null) Toolbar(editor) {
+                imageAt = editor.cursor()
+                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
         }
     }
 
+    openImage?.let { ImageViewer(state, it) { openImage = null } }
     val locked by state.locked.collectAsState()
     if (saver.conflict != null && !locked) {
         AlertDialog(
@@ -456,11 +481,21 @@ private class Formatting(private val styles: List<Style>, private val sel: TextR
 }
 
 @Composable
-private fun BlockView(editor: Editor, b: EBlock, index: Int) {
+private fun BlockView(state: AppState, editor: Editor, b: EBlock, index: Int, openImage: (String) -> Unit) {
     if (b.type == "hr") {
         Box(Modifier.fillMaxWidth().height(28.dp), contentAlignment = Alignment.Center) {
             HorizontalDivider(color = C.line)
         }
+        return
+    }
+    val image = b.image
+    if (image != null) {
+        val selected = editor.selected == b.key
+        DocImage(
+            state, image, selected,
+            onClick = { if (selected) openImage(image.imageId) else editor.selected = b.key },
+            onRemove = { editor.removeImage(b) },
+        )
         return
     }
     LaunchedEffect(editor.focusTarget) {
@@ -520,7 +555,7 @@ private fun BlockView(editor: Editor, b: EBlock, index: Int) {
 }
 
 @Composable
-private fun Toolbar(editor: Editor) {
+private fun Toolbar(editor: Editor, addImage: () -> Unit) {
     val b = editor.focused ?: return
     Column {
         HorizontalDivider(color = C.line)
@@ -544,6 +579,7 @@ private fun Toolbar(editor: Editor) {
             TI(Ic.quote, "Quote", b.type == "quote") { editor.toggleType("quote") }
             TI(Ic.code, "Code", b.type == "code") { editor.toggleType("code") }
             if (inline) TI(Ic.eyeOff, "Spoiler", editor.attrActive(Attr.Spoiler)) { editor.toggle(Attr.Spoiler) }
+            TI(Ic.image, "Add image", false, addImage)
         }
     }
 }

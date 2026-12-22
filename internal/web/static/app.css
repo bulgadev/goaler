@@ -226,8 +226,26 @@ button.flag-btn:active { transform: scale(.9); }
 .note h3 { margin: 0 0 8px; font-size: 16px; font-weight: 500; overflow-wrap: anywhere; }
 .note p { margin: 0; font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 22em; overflow: hidden; }
 .note > :nth-child(2) { margin-right: 28px; } /* first line clears the pin */
+/* images fill the top of the card */
+.note > .note-imgs {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 2px;
+  margin: -12px -16px 12px; border-radius: 7px 7px 0 0; overflow: hidden;
+}
+.note:has(> .note-imgs:last-child) { min-height: 0; }
+.note > .note-imgs:last-child { margin-bottom: -12px; border-radius: 7px; }
+.note-imgs span { position: relative; display: block; aspect-ratio: 1; background: rgba(95, 99, 104, .08); }
+.note-imgs.n1 span { grid-column: 1 / -1; aspect-ratio: auto; }
+.note-imgs.n2 span { aspect-ratio: 4 / 5; }
+.note-imgs.n3 span:first-child { grid-column: 1 / -1; aspect-ratio: 16 / 10; }
+.note-imgs img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.note-imgs.n1 img { height: auto; max-height: 360px; }
+.note-imgs b {
+  position: absolute; inset: 0; display: grid; place-items: center;
+  background: rgba(32, 33, 36, .5); color: #fff; font-size: 20px; font-weight: 500;
+}
+.note:has(.note-imgs) .pin { background: rgba(255, 255, 255, .85); color: var(--ink); }
 .pin {
-  position: absolute; top: 6px; right: 6px;
+  position: absolute; z-index: 1; top: 6px; right: 6px;
   width: 32px; height: 32px; border-radius: 50%;
   display: grid; place-items: center; color: var(--muted);
   opacity: 0;
@@ -304,6 +322,25 @@ dialog.closing::backdrop { animation: backdrop-out .11s ease forwards; }
 .sheet-title { font-size: 20px; font-weight: 500; }
 .sheet textarea { font-size: 15px; resize: none; min-height: 72px; max-height: 60vh; line-height: 1.5; }
 .sheet ::placeholder { color: var(--faint); }
+.sheet-imgs { display: flex; flex-wrap: wrap; gap: 8px; max-height: 40vh; overflow-y: auto; }
+.sheet-imgs:not(:empty) { margin: 4px 0 8px; }
+.sheet-img { position: relative; height: 120px; border-radius: 8px; overflow: hidden; background: rgba(95, 99, 104, .08); }
+.sheet-img-open { display: block; height: 100%; cursor: zoom-in; }
+.sheet-img img { display: block; height: 100%; min-width: 72px; max-width: 100%; object-fit: cover; transition: opacity .15s var(--ease); }
+.sheet-img.uploading img { opacity: .45; }
+.sheet-img-remove {
+  position: absolute; top: 6px; right: 6px; width: 28px; height: 28px; border-radius: 50%;
+  display: grid; place-items: center; background: rgba(32, 33, 36, .65); color: #fff;
+}
+.sheet-img-remove .i { width: 16px; height: 16px; }
+.sheet-error { margin: 4px 0 0; font-size: 14px; color: #c5221f; }
+.note-sheet.drop-images, .doc-body.drop-images { outline: 2px dashed var(--faint); outline-offset: -6px; }
+.lightbox {
+  width: fit-content; height: fit-content; max-width: none; max-height: none; margin: auto;
+  border-radius: 0; box-shadow: none; overflow: visible; cursor: zoom-out;
+}
+.lightbox::backdrop { background: rgba(32, 33, 36, .85); }
+.lightbox img { display: block; max-width: 94vw; max-height: 94dvh; }
 .sheet-bar { display: flex; align-items: center; gap: 4px; margin-top: 8px; flex-wrap: wrap; }
 .grow { flex: 1; }
 .text-btn { padding: 8px 22px; border-radius: 4px; font-size: 15px; font-weight: 500; transition: background .12s var(--ease), transform .12s var(--ease); }
@@ -450,6 +487,8 @@ html:has(.pin-body) { height: 100%; }
   }
   dialog[open] { animation: sheet-in .22s var(--ease); }
   dialog.closing { animation: sheet-out .14s var(--ease) forwards; }
+  dialog.lightbox { width: fit-content; max-height: none; margin: auto; border-radius: 0; }
+  dialog.lightbox[open] { animation: modal-in .16s var(--ease); }
   .sheet { border-radius: 16px 16px 0 0; padding: 14px 16px calc(8px + max(0px, env(safe-area-inset-bottom) - var(--kb, 0px))); }
   .sheet textarea { max-height: 50dvh; }
   .sheet-bar .icon-btn { width: 44px; height: 44px; }
@@ -819,6 +858,10 @@ a.doc-back { display: none; }
 .doc-body .spoiler:not([data-shown]) *::spelling-error { text-decoration: none; }
 .doc-body .spoiler:not([data-shown])::grammar-error,
 .doc-body .spoiler:not([data-shown]) *::grammar-error { text-decoration: none; }
+.doc-body .doc-img { margin: 12px 0; width: fit-content; max-width: 100%; border-radius: 4px; cursor: default; user-select: none; -webkit-user-select: none; }
+.doc-body .doc-img.selected { outline: 2px solid var(--accent); outline-offset: 2px; }
+.doc-body img { display: block; max-width: 100%; height: auto; border-radius: 4px; }
+.doc-body .doc-img.uploading img { opacity: .45; }
 .doc-body hr { border: 0; border-top: 1px solid var(--line); margin: 18px 0; }
 
 .doc-empty {
@@ -874,7 +917,7 @@ a.doc-back { display: none; }
   /* Formatting sits above the keyboard, only while editing. */
   .doc-format {
     position: fixed; left: 0; right: 0; bottom: var(--kb, 0px); z-index: 6;
-    display: none; align-items: center; gap: 2px;
+    display: none; align-items: center; gap: 0;
     /* iOS keeps the home-indicator inset while its keyboard is up. */
     padding: 4px 8px calc(4px + max(0px, env(safe-area-inset-bottom) - var(--kb, 0px)));
     background: var(--bg); border-top: 1px solid var(--line);
@@ -885,7 +928,7 @@ a.doc-back { display: none; }
   .doc-format .tb-sep, .doc-format .tb-size-wrap { display: none; }
   .doc-format .tb-group { display: contents; }
   .doc-format { justify-content: space-between; }
-  .doc-toolbar .doc-format .tb-btn { flex: 1 1 0; min-width: 32px; padding: 0 4px; font-size: 16px; }
+  .doc-toolbar .doc-format .tb-btn { flex: 1 1 0; min-width: 30px; padding: 0 4px; font-size: 16px; }
   .doc-canvas { padding: 8px 16px 120px; }
   .doc-title { font-size: 26px; }
   .doc-folder-select { font-size: 16px; }

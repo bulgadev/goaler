@@ -66,7 +66,38 @@ data class Goal(
     @SerialName("period_end") val periodEnd: Long = 0,
     // Unix seconds when a completed once goal drops off the list; 0 = never.
     @SerialName("expires_at") val expiresAt: Long = 0,
+    // Flag id (see Today.tags), null = no flag.
+    @SerialName("tag_id") val tagId: Long? = null,
 )
+
+/** A goal flag. A hidden flag keeps its goals off the Todo list. */
+@Serializable
+data class Tag(
+    val id: Long,
+    val name: String,
+    val color: String = "",
+    val hidden: Boolean = false,
+)
+
+/** Flag colors in hue order; tapping a flag steps through them (store.TagColors). */
+val tagColors = listOf("red", "orange", "yellow", "green", "teal", "blue", "purple", "pink")
+
+fun nextTagColor(c: String): String = tagColors[(tagColors.indexOf(c) + 1) % tagColors.size]
+
+/** Far-apart hues first, so the first few flags are easy to tell apart (store.NewTagColor). */
+private val newTagColors = listOf("red", "blue", "green", "yellow", "purple", "teal", "orange", "pink")
+
+/** The color the server will give a new flag next to [tags]. */
+fun newTagColor(tags: List<Tag>): String {
+    val used = tags.map { it.color }.toSet()
+    return newTagColors.firstOrNull { it !in used } ?: newTagColors[tags.size % newTagColors.size]
+}
+
+/** Trims and collapses spaces, cut to 40 characters (store.CleanTagName). */
+fun cleanTagName(name: String): String {
+    val s = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
+    return if (s.codePointCount(0, s.length) > 40) s.substring(0, s.offsetByCodePoints(0, 40)) else s
+}
 
 @Serializable
 data class Note(
@@ -76,7 +107,19 @@ data class Note(
     val color: String = "default",
     val pinned: Boolean = false,
     @SerialName("updated_at") val updatedAt: Long = 0,
+    val images: List<NoteImage> = emptyList(),
 )
+
+/** An uploaded image: its id and size in pixels. */
+@Serializable
+data class NoteImage(
+    val id: String,
+    val width: Int = 0,
+    val height: Int = 0,
+)
+
+/** How many images a sticky note can hold (store.MaxNoteImages). */
+const val MAX_NOTE_IMAGES = 10
 
 @Serializable
 data class Today(
@@ -84,8 +127,17 @@ data class Today(
     @SerialName("day_end") val dayEnd: Long = 0,
     @SerialName("hide_done_recurring") val hideDoneRecurring: Boolean = false,
     val goals: List<Goal> = emptyList(),
+    val tags: List<Tag> = emptyList(),
     val notes: List<Note> = emptyList(),
-)
+) {
+    fun tag(id: Long?): Tag? = if (id == null) null else tags.firstOrNull { it.id == id }
+
+    /** Goals not hidden by their flag. */
+    fun visibleGoals(): List<Goal> {
+        val hidden = tags.filter { it.hidden }.map { it.id }.toSet()
+        return if (hidden.isEmpty()) goals else goals.filterNot { it.tagId in hidden }
+    }
+}
 
 @Serializable
 data class GoalResult(val goal: Goal, val points: Points)
@@ -137,7 +189,14 @@ data class Block(
     val text: String = "",
     val indent: Int = 0,
     val spans: List<Span> = emptyList(),
+    // Only for type "image"; the size is in pixels.
+    @SerialName("image_id") val imageId: String = "",
+    val alt: String = "",
+    val width: Int = 0,
+    val height: Int = 0,
 )
+
+fun NoteImage.block() = Block(type = "image", imageId = id, width = width, height = height)
 
 @Serializable
 data class Span(

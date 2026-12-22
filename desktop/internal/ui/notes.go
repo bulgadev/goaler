@@ -782,7 +782,7 @@ type openDoc struct {
 	focusTitle bool
 	focusBody  bool
 
-	tb      [12]Btn
+	tb      [13]Btn
 	minus   Btn
 	plus    Btn
 	size    *Input
@@ -791,6 +791,7 @@ type openDoc struct {
 	delBtn  Btn
 	delAt   time.Time
 	delT    tween
+	uploads int // images being uploaded
 	flash   string
 	flashTo time.Time
 
@@ -1186,6 +1187,7 @@ const (
 	tbQuote
 	tbCode
 	tbSpoiler
+	tbImage
 	tbBack
 )
 
@@ -1245,6 +1247,9 @@ func (o *openDoc) toolbarEvents(gtx C) {
 		d.ToggleAttr(doc.AttrSpoiler)
 		acted = true
 	}
+	if o.tb[tbImage].Clicked(gtx) {
+		o.addImages()
+	}
 	if o.tb[tbBack].Clicked(gtx) {
 		o.s.goBack()
 	}
@@ -1299,6 +1304,35 @@ func (o *openDoc) toolbarEvents(gtx C) {
 func (o *openDoc) say(gtx C, s string) {
 	o.flash, o.flashTo = s, gtx.Now.Add(2*time.Second)
 	gtx.Execute(op.InvalidateCmd{At: o.flashTo.Add(time.Millisecond)})
+}
+
+// addImages uploads images from a file dialog and puts each at the caret.
+func (o *openDoc) addImages() {
+	s := o.s
+	s.u.pickImages(func(files [][]byte) {
+		for _, data := range files {
+			o.uploads++
+			s.u.A.UploadImage(data, func(img *api.Image) {
+				o.uploads--
+				if img == nil {
+					return
+				}
+				ref := doc.ImageRef{ID: img.ID, W: img.Width, H: img.Height}
+				switch cur := s.cur; {
+				case !o.closed:
+					o.d.InsertImage(ref)
+					o.body.edited()
+					o.watch()
+				case cur != nil && cur.id == o.id && cur.ready:
+					cur.d.DocEnd(false) // closed and opened again meanwhile
+					cur.d.InsertImage(ref)
+					cur.watch()
+				default:
+					s.u.A.AppendImage(o.id, *img)
+				}
+			})
+		}
+	})
 }
 
 func (o *openDoc) export() {
@@ -1488,10 +1522,14 @@ func (o *openDoc) toolbar(gtx C) D {
 		icon(&o.tb[tbQuote], icQuote, d.BlockType() == doc.Quote),
 		icon(&o.tb[tbCode], icCode, d.AttrActive(doc.AttrCode)),
 		icon(&o.tb[tbSpoiler], icEyeOff, d.AttrActive(doc.AttrSpoiler)),
+		icon(&o.tb[tbImage], icImage, false),
 	)
 
 	// Right side: status, copy, download, delete.
 	status := o.saver.Status
+	if o.uploads > 0 {
+		status = "Uploading…"
+	}
 	if gtx.Now.Before(o.flashTo) {
 		status = o.flash
 	}

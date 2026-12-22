@@ -31,7 +31,8 @@ var encryptedTables = []struct {
 // The events table (title, day, time_of_day) and tags.name are encrypted the
 // same way but are not listed above: both were added after encryption at
 // rest, so they never hold legacy plaintext rows for the upgrade and claim
-// paths to seal.
+// paths to seal. The same goes for images, whose files and metadata are bound
+// to their random id instead (vault.ImageAAD).
 
 // validDEK reports whether dek is usable: the right length and not
 // all-zero. A DEK that was zeroed after its request ended must never be used

@@ -1,6 +1,7 @@
 package com.bulgaaw.goaler.data
 
 import android.content.Context
+import android.net.Uri
 import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +27,7 @@ class AppState(private val context: Context) {
     @Volatile private var token: String? = prefs.token
     val api = Api({ prefs.server }, { token })
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val images = Images(File(context.filesDir, "images"), scope) { id, thumb -> api.image(id, thumb) }
 
     val user = MutableStateFlow(if (token != null) prefs.user else null)
     val today = MutableStateFlow<Today?>(null)
@@ -75,6 +77,7 @@ class AppState(private val context: Context) {
 
     fun signedIn(s: Session) {
         cache.clear()
+        images.clear()
         token = s.token
         prefs.token = s.token
         prefs.user = s.user
@@ -108,6 +111,7 @@ class AppState(private val context: Context) {
         token = null
         prefs.clearAccount()
         cache.clear()
+        images.clear()
         user.value = null
         recoveryKey.value = null
         today.value = null
@@ -295,14 +299,68 @@ class AppState(private val context: Context) {
         }
     }
 
-    suspend fun saveGoal(id: Long?, title: String, kind: String, points: Int): Boolean {
+    suspend fun saveGoal(id: Long?, title: String, kind: String, points: Int, tagId: Long?): Boolean {
         if (id == null) {
-            val g = call { createGoal(title, kind, points) } ?: return false
+            val g = call { createGoal(title, kind, points, tagId) } ?: return false
             today.update { t -> t?.copy(goals = listOf(g) + t.goals) }
-            persistToday()
         } else {
-            applyResult(call { updateGoal(id, title, kind, points) } ?: return false)
+            applyResult(call { updateGoal(id, title, kind, points, tagId) } ?: return false)
         }
+        // The server shows a hidden flag again once a goal is given it.
+        if (tagId != null) setTags { list -> list.map { if (it.id == tagId) it.copy(hidden = false) else it } }
+        persistToday()
+        return true
+    }
+
+    // ---- flags ----
+
+    private fun setTags(f: (List<Tag>) -> List<Tag>) {
+        today.update { t -> t?.copy(tags = f(t.tags)) }
+        persistToday()
+    }
+
+    private fun putTag(tag: Tag) = setTags { list ->
+        if (list.any { it.id == tag.id }) list.map { if (it.id == tag.id) tag else it } else list + tag
+    }
+
+    /** Creates a flag (or finds the one with this name). Null on failure. */
+    suspend fun createTag(name: String): Tag? {
+        val clean = cleanTagName(name).ifEmpty { return null }
+        val t = call { createTag(clean) } ?: return null
+        putTag(t)
+        return t
+    }
+
+    /** Hides or shows a flag's goals, updating locally at once. */
+    fun setTagHidden(tag: Tag, hidden: Boolean) {
+        setTags { list -> list.map { if (it.id == tag.id) it.copy(hidden = hidden) else it } }
+        scope.launch {
+            val t = call { updateTag(tag.id, hidden = hidden) }
+            if (t != null) putTag(t) else setTags { list -> list.map { if (it.id == tag.id) it.copy(hidden = !hidden) else it } }
+        }
+    }
+
+    /** Renames and/or recolors a flag, updating locally at once. */
+    fun updateTag(tag: Tag, name: String? = null, color: String? = null) {
+        val clean = name?.let(::cleanTagName)?.ifEmpty { null }
+        if (clean == null && color == null) return
+        putTag(tag.copy(name = clean ?: tag.name, color = color ?: tag.color))
+        scope.launch {
+            val t = call { updateTag(tag.id, clean, color) }
+            if (t != null) putTag(t) else refreshToday(quiet = true)
+        }
+    }
+
+    /** Deletes a flag; its goals stay, unflagged. */
+    suspend fun deleteTag(id: Long): Boolean {
+        call { deleteTag(id) } ?: return false
+        today.update { t ->
+            t?.copy(
+                tags = t.tags.filterNot { it.id == id },
+                goals = t.goals.map { if (it.tagId == id) it.copy(tagId = null) else it },
+            )
+        }
+        persistToday()
         return true
     }
 
@@ -336,16 +394,17 @@ class AppState(private val context: Context) {
     // ---- sticky notes ----
 
     /** Creates or updates; an emptied existing note is deleted. False on failure. */
-    suspend fun saveNote(id: Long?, title: String, body: String, color: String, pinned: Boolean): Boolean {
-        val empty = title.isBlank() && body.isBlank()
+    suspend fun saveNote(id: Long?, title: String, body: String, color: String, pinned: Boolean, images: List<NoteImage>): Boolean {
+        val empty = title.isBlank() && body.isBlank() && images.isEmpty()
+        val ids = images.map { it.id }
         if (id == null) {
             if (empty) return true
-            val n = call { createNote(title, body, color, pinned) } ?: return false
+            val n = call { createNote(title, body, color, pinned, ids) } ?: return false
             setNotes { listOf(n) + it }
             return true
         }
         // Box: a null note (deleted because emptied) is a success.
-        val n = (call { Box(updateNote(id, title, body, color, pinned)) } ?: return false).value
+        val n = (call { Box(updateNote(id, title, body, color, pinned, ids)) } ?: return false).value
         setNotes { list -> if (n == null) list.filterNot { it.id == id } else list.map { if (it.id == id) n else it } }
         return true
     }
@@ -362,6 +421,53 @@ class AppState(private val context: Context) {
             t?.copy(notes = f(t.notes).sortedWith(compareByDescending<Note> { it.pinned }.thenByDescending { it.updatedAt }.thenByDescending { it.id }))
         }
         persistToday()
+    }
+
+    // ---- images ----
+
+    /** Uploads a picked photo. Null on failure (a message says why). */
+    suspend fun uploadImage(uri: Uri): NoteImage? {
+        val data = try {
+            readPickedImage(context.contentResolver, uri)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            null
+        }
+        if (data == null) {
+            messages.tryEmit("Could not open the image.")
+            return null
+        }
+        return call { uploadImage(data) }
+    }
+
+    /** Where the open editor of a note takes finished uploads. */
+    val imageSinks = mutableMapOf<Long, (NoteImage) -> Unit>()
+
+    /** Uploads photos into a note, at the end of it if it was closed meanwhile. */
+    fun addDocImages(id: Long, uris: List<Uri>, onDone: () -> Unit) {
+        scope.launch {
+            try {
+                for (uri in uris) {
+                    val img = uploadImage(uri) ?: continue
+                    imageSinks[id]?.invoke(img) ?: appendImage(id, img)
+                }
+            } finally {
+                onDone()
+            }
+        }
+    }
+
+    private suspend fun appendImage(id: Long, img: NoteImage) = docLock(id).withLock {
+        val name = "doc-$id.json"
+        val draft = drafts.read(name, Draft.serializer())
+        if (draft != null) {
+            // Still unsent: the image goes along with it.
+            drafts.write(name, Draft.serializer(), draft.copy(blocks = draft.blocks + img.block()))
+            return@withLock
+        }
+        val d = call { doc(id) } ?: return@withLock
+        call { saveDoc(id, d.title, d.blocks + img.block(), d.version) }?.let { storeDoc(it) }
+        Unit
     }
 
     // ---- docs & folders ----

@@ -66,10 +66,18 @@ func Markdown(title string, blocks []*Block) string {
 	return strings.Join(parts, "\n\n") + "\n"
 }
 
+// mdAltEscaper keeps an image description from ending its Markdown early.
+var mdAltEscaper = strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`, "\n", " ")
+
 func blockMD(bl *Block) string {
 	switch bl.Type {
 	case HR:
 		return "---"
+	case Image:
+		if bl.Image == nil {
+			return ""
+		}
+		return "![" + mdAltEscaper.Replace(bl.Image.Alt) + "](/images/" + bl.Image.ID + ")"
 	case Code:
 		raw := strings.TrimRight(string(bl.Text), "\n")
 		if raw == "" {

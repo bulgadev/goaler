@@ -24,6 +24,7 @@ const (
 	Quote  = "quote"
 	Code   = "code"
 	HR     = "hr"
+	Image  = "image"
 )
 
 const maxIndent = 8
@@ -34,7 +35,7 @@ func IsHeading(t string) bool { return t == H1 || t == H2 || t == H3 }
 
 func validType(t string) bool {
 	switch t {
-	case P, H1, H2, H3, Bullet, Number, Quote, Code, HR:
+	case P, H1, H2, H3, Bullet, Number, Quote, Code, HR, Image:
 		return true
 	}
 	return false
@@ -118,6 +119,31 @@ type Block struct {
 	Text   []rune
 	Styles []Style // one per rune of Text
 	Ver    uint64
+	Image  *ImageRef // only for images; never modified in place
+}
+
+// ImageRef is the uploaded image an image block shows.
+type ImageRef struct {
+	ID, Alt string
+	W, H    int
+}
+
+// Atomic blocks (rules and images) hold no text: the caret skips them.
+func (b *Block) Atomic() bool { return b.Type == HR || b.Type == Image }
+
+// clone copies an atomic block.
+func (b *Block) clone() *Block {
+	nb := newBlock(b.Type, 0, nil, nil)
+	nb.Image = b.Image
+	return nb
+}
+
+// imageText stands for an image in plain text.
+func (b *Block) imageText() string {
+	if b.Image != nil && b.Image.Alt != "" {
+		return b.Image.Alt
+	}
+	return "[Image]"
 }
 
 func newBlock(typ string, indent int, text []rune, styles []Style) *Block {
@@ -212,6 +238,12 @@ func FromAPI(src []api.Block) []*Block {
 			out = append(out, newBlock(HR, 0, nil, nil))
 			continue
 		}
+		if typ == Image {
+			nb := newBlock(Image, 0, nil, nil)
+			nb.Image = &ImageRef{ID: b.ImageID, Alt: b.Alt, W: b.Width, H: b.Height}
+			out = append(out, nb)
+			continue
+		}
 		text := []rune(b.Text)
 		// UTF-16 offset -> rune index.
 		u16 := make([]int, 0, len(text)+1)
@@ -265,6 +297,12 @@ func ToAPI(blocks []*Block) []api.Block {
 			out = append(out, api.Block{Type: HR})
 			continue
 		}
+		if b.Type == Image {
+			if r := b.Image; r != nil {
+				out = append(out, api.Block{Type: Image, ImageID: r.ID, Alt: r.Alt, Width: r.W, Height: r.H})
+			}
+			continue
+		}
 		ab := api.Block{Type: b.Type, Text: string(b.Text)}
 		if IsList(b.Type) {
 			ab.Indent = b.Indent
@@ -308,6 +346,9 @@ func (d *Doc) PlainText() string {
 		if i > 0 {
 			sb.WriteByte('\n')
 		}
+		if b.Type == Image {
+			sb.WriteString(b.imageText())
+		}
 		sb.WriteString(string(b.Text))
 	}
 	return sb.String()
@@ -315,9 +356,9 @@ func (d *Doc) PlainText() string {
 
 // ---- invariants ----
 
-// normalize keeps at least one block, and a text block after a final rule.
+// normalize keeps at least one block, and a text block after a final rule or image.
 func (d *Doc) normalize() {
-	if len(d.Blocks) == 0 || d.Blocks[len(d.Blocks)-1].Type == HR {
+	if len(d.Blocks) == 0 || d.Blocks[len(d.Blocks)-1].Atomic() {
 		d.Blocks = append(d.Blocks, newBlock(P, 0, nil, nil))
 	}
 	d.clampIndents()
@@ -350,11 +391,11 @@ func (d *Doc) clamp(p Pos) Pos {
 	return p
 }
 
-// fixCaret keeps the caret out of rules (they hold no text).
+// fixCaret keeps the caret out of rules and images (they hold no text).
 func (d *Doc) fixCaret() {
 	d.Anchor = d.clamp(d.Anchor)
 	d.Caret = d.clamp(d.Caret)
-	if d.Blocks[d.Caret.B].Type != HR {
+	if !d.Blocks[d.Caret.B].Atomic() {
 		return
 	}
 	collapsed := d.Anchor == d.Caret
@@ -370,7 +411,7 @@ func (d *Doc) fixCaret() {
 
 func (d *Doc) nextText(i int) int {
 	for k := i + 1; k < len(d.Blocks); k++ {
-		if d.Blocks[k].Type != HR {
+		if !d.Blocks[k].Atomic() {
 			return k
 		}
 	}
@@ -379,7 +420,7 @@ func (d *Doc) nextText(i int) int {
 
 func (d *Doc) prevText(i int) int {
 	for k := i - 1; k >= 0; k-- {
-		if d.Blocks[k].Type != HR {
+		if !d.Blocks[k].Atomic() {
 			return k
 		}
 	}

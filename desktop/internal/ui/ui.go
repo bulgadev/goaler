@@ -49,6 +49,8 @@ type UI struct {
 	// keyReason picks the recovery key dialog's wording: "", upgrade, rotated.
 	keyReason string
 
+	images *imageCache
+
 	pressTag struct{}
 	pressAt  image.Point
 	win      image.Point
@@ -83,6 +85,7 @@ func (u *UI) reset() {
 	u.token = u.A.Token()
 	u.auth = newAuthScreen(u)
 	u.lock = newPinScreen(u, pinUnlock)
+	u.images = newImageCache(u)
 	u.todo = newTodoScreen(u)
 	u.notes = newNotesScreen(u)
 	u.settings = nil

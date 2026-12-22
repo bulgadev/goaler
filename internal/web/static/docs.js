@@ -10,6 +10,8 @@
   ]);
   const COLLAPSE_KEY = 'goaler_collapsed_folders';
   const SPOILER = 'SPAN.spoiler';
+  const FIGURE = 'FIGURE.doc-img';
+  const images = window.goalerImages;
 
   let currentDocId = null;
   // Last saved version per note; saves only apply over it (409 otherwise).
@@ -111,7 +113,7 @@
     if (!el) return '';
     const html = el.innerHTML.replace(/\u200B/g, '');
     const text = el.textContent.replace(/\u200B/g, '').trim();
-    if (!text && !/<(hr|ul|ol|li|h1|h2|h3|blockquote|pre)\b/i.test(html)) {
+    if (!text && !/<(img|hr|ul|ol|li|h1|h2|h3|blockquote|pre)\b/i.test(html)) {
       return '';
     }
     return html;
@@ -156,7 +158,8 @@
       for (const c of n.childNodes) walk(c);
     };
     for (const c of root.childNodes) walk(c);
-    return out.replace(/\u200B/g, '').replace(/\s+/g, ' ').trim();
+    out = out.replace(/\u200B/g, '').replace(/\s+/g, ' ').trim();
+    return out || (root.querySelector('img') ? '[Image]' : '');
   }
 
   function payloadForCurrent() {
@@ -260,7 +263,7 @@
   // Edits that would be lost if the page went away right now: unsaved input,
   // queued snapshots, or a request that is not allowed to outlive the page.
   const hasUnsafePendingSave = () =>
-    dirty || saveQueue.length > 0 || (inFlightJob !== null && !inFlightJob.keepaliveUsed);
+    dirty || uploads > 0 || saveQueue.length > 0 || (inFlightJob !== null && !inFlightJob.keepaliveUsed);
 
   function scheduleSave() {
     dirty = true;
@@ -601,7 +604,7 @@
     }
   }
 
-  const BLOCK_SELECTOR = 'P, DIV, H1, H2, H3, LI, BLOCKQUOTE, PRE';
+  const BLOCK_SELECTOR = 'P, DIV, H1, H2, H3, LI, BLOCKQUOTE, PRE, FIGURE';
 
   // wrapInlineRuns wraps the inline content of a cloned selection in spans
   // from makeSpan: all of it when the selection sits inside one block, else
@@ -619,7 +622,7 @@
       return;
     }
     for (const blk of blocks) {
-      if (!blk.querySelector(BLOCK_SELECTOR)) wrapChildren(blk);
+      if (blk.tagName !== 'FIGURE' && !blk.querySelector(BLOCK_SELECTOR)) wrapChildren(blk);
     }
     for (const node of [...temp.childNodes]) {
       const bareText = node.nodeType === Node.TEXT_NODE && node.textContent !== '';
@@ -788,7 +791,7 @@
       return r.compareBoundaryPoints(Range.START_TO_START, nr) <= 0 && r.compareBoundaryPoints(Range.END_TO_END, nr) >= 0;
     };
     const isInline = (n) => n.nodeType === Node.TEXT_NODE
-      || (n.nodeType === Node.ELEMENT_NODE && !n.matches(BLOCK_SELECTOR) && !n.querySelector(BLOCK_SELECTOR) && n.tagName !== 'BR');
+      || (n.nodeType === Node.ELEMENT_NODE && !n.matches(BLOCK_SELECTOR) && !n.querySelector(BLOCK_SELECTOR) && n.tagName !== 'BR' && !n.closest('figure'));
     const picked = [];
     const walker = document.createTreeWalker(r.commonAncestorContainer.nodeType === Node.TEXT_NODE ? r.commonAncestorContainer.parentNode : r.commonAncestorContainer, NodeFilter.SHOW_ALL);
     for (let n = walker.currentNode; n; n = walker.nextNode()) {
@@ -932,6 +935,11 @@
     if (node.nodeType !== Node.ELEMENT_NODE) return null;
     const tag = node.tagName.toUpperCase();
     if (DROPPED_TAGS.has(tag)) return null;
+    if (tag === 'IMG') {
+      // Only images already uploaded here; the server drops any other.
+      const id = images.idFrom(node.getAttribute('src') || '');
+      return id ? imageFigure({ id, alt: node.alt, width: node.getAttribute('width'), height: node.getAttribute('height') }) : null;
+    }
 
     if (!ALLOWED_TAGS.has(tag)) {
       const frag = doc.createDocumentFragment();
@@ -962,10 +970,235 @@
     return out;
   }
 
+  // ---- images ----
+  // An image is a <figure contenteditable="false"> between paragraphs. A click
+  // selects it (then Backspace, Delete or typing replace it, with native
+  // undo), a click on a selected one opens it full size.
+  let uploads = 0;
+  let closedDocAdds = Promise.resolve(); // one at a time, each on top of the last
+
+  function imageFigure({ id, src, alt, width, height }) {
+    const fig = document.createElement('figure');
+    fig.className = 'doc-img';
+    fig.contentEditable = 'false';
+    const img = document.createElement('img');
+    fig.append(img);
+    setFigureImage(fig, { id, src, width, height });
+    img.alt = alt || '';
+    return fig;
+  }
+
+  function setFigureImage(fig, { id, src, width, height }) {
+    const img = fig.querySelector('img');
+    if (id) fig.dataset.imageId = id;
+    img.setAttribute('src', id ? `/images/${id}` : src);
+    if (width > 0 && height > 0) {
+      img.setAttribute('width', width);
+      img.setAttribute('height', height);
+    }
+  }
+
+  // tidyImages prepares images the browser or the server put into the editor:
+  // atomic blocks, with the relative URLs the server accepts.
+  function tidyImages() {
+    for (const img of getBody()?.querySelectorAll('img') || []) {
+      const id = images.idFrom(img.getAttribute('src') || '');
+      if (id && img.getAttribute('src') !== `/images/${id}`) img.setAttribute('src', `/images/${id}`);
+      const fig = img.closest(FIGURE);
+      if (fig) fig.contentEditable = 'false';
+      else if (id) img.replaceWith(imageFigure({ id, alt: img.alt, width: img.getAttribute('width'), height: img.getAttribute('height') }));
+    }
+  }
+
+  function selectedFigure() {
+    const sel = window.getSelection();
+    if (!sel || sel.rangeCount === 0 || !selectionInsideBody()) return null;
+    const r = sel.getRangeAt(0);
+    if (r.startContainer !== r.endContainer || r.endOffset !== r.startOffset + 1) return null;
+    const n = r.startContainer.childNodes[r.startOffset];
+    return n?.nodeType === Node.ELEMENT_NODE && n.matches(FIGURE) ? n : null;
+  }
+
+  function selectFigure(fig) {
+    getBody()?.focus({ preventScroll: true });
+    const r = document.createRange();
+    r.selectNode(fig);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(r);
+    markSelectedFigure();
+  }
+
+  function markSelectedFigure() {
+    const cur = selectedFigure();
+    getBody()?.querySelectorAll(`${FIGURE}.selected`).forEach((f) => { if (f !== cur) f.classList.remove('selected'); });
+    cur?.classList.add('selected');
+  }
+
+  function onFigureClick(e) {
+    const fig = e.target.closest?.(FIGURE);
+    if (!fig || !getBody()?.contains(fig)) return;
+    if (fig.dataset.wasSelected) {
+      const img = fig.querySelector('img');
+      images.zoom(img.src, img.alt);
+    } else {
+      selectFigure(fig);
+    }
+  }
+
+  // The press itself moves the selection, so note what it was before.
+  function onFigurePointerDown(e) {
+    const fig = e.target.closest?.(FIGURE);
+    if (!fig) return;
+    if (selectedFigure() === fig) fig.dataset.wasSelected = '1';
+    else delete fig.dataset.wasSelected;
+  }
+
+  // The block of the caret when it sits at that block's very start or end.
+  function blockAtEdge(atStart) {
+    const body = getBody();
+    const sel = window.getSelection();
+    if (!body || !sel?.isCollapsed || !selectionInsideBody()) return null;
+    let block = sel.anchorNode;
+    while (block && block.parentNode !== body) block = block.parentNode;
+    if (!block) return null;
+    const rest = document.createRange();
+    rest.selectNodeContents(block);
+    if (atStart) rest.setEnd(sel.anchorNode, sel.anchorOffset);
+    else rest.setStart(sel.anchorNode, sel.anchorOffset);
+    return rest.toString().replace(/\u200B/g, '') === '' && !rest.cloneContents().querySelector?.('img, hr') ? block : null;
+  }
+
+  // handleFigureKey deals with keys next to or on an image; true when done.
+  function handleFigureKey(e) {
+    const fig = selectedFigure();
+    if (fig) {
+      if (e.key === 'Backspace' || e.key === 'Delete') {
+        e.preventDefault();
+        // Leaves an empty line to type on, in one undo step.
+        document.execCommand('insertHTML', false, '<p><br></p>');
+        updateToolbarState();
+        scheduleSave();
+        return true;
+      }
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const p = document.createElement('p');
+        p.innerHTML = '<br>';
+        fig.after(p);
+        window.getSelection().collapse(p, 0);
+        scheduleSave();
+        return true;
+      }
+      return false;
+    }
+    if (e.key !== 'Backspace' && e.key !== 'Delete') return false;
+    const back = e.key === 'Backspace';
+    const block = blockAtEdge(back);
+    const next = back ? block?.previousElementSibling : block?.nextElementSibling;
+    if (!next?.matches(FIGURE)) return false;
+    e.preventDefault();
+    selectFigure(next);
+    return true;
+  }
+
+  // insertImages shows the files right away and swaps in the uploaded ones as
+  // they finish. Unfinished ones are not part of a save.
+  function insertImages(files) {
+    const body = getBody();
+    if (!body || !files.length || !restoreRange()) return;
+    const sel = window.getSelection();
+    const fig = selectedFigure();
+    if (fig) sel.setPosition(fig.parentNode, [...fig.parentNode.childNodes].indexOf(fig) + 1);
+    else if (!sel.isCollapsed) sel.collapseToEnd();
+    const jobs = files.map((file) => ({ file, src: URL.createObjectURL(file) }));
+    const holder = document.createElement('div');
+    for (const j of jobs) {
+      const f = imageFigure({ src: j.src });
+      f.classList.add('uploading');
+      holder.append(f);
+    }
+    document.execCommand('insertHTML', false, `${holder.innerHTML}<p data-md-caret="1"><br></p>`);
+    const p = body.querySelector('p[data-md-caret="1"]');
+    if (p) {
+      p.removeAttribute('data-md-caret');
+      sel.collapse(p, 0);
+    }
+    saveRange();
+    for (const j of jobs) {
+      const el = body.querySelector(`img[src="${j.src}"]`)?.closest(FIGURE);
+      if (el) el.contentEditable = 'false';
+      uploadInto(el, body, currentDocId, j);
+    }
+  }
+
+  async function uploadInto(fig, body, docId, { file, src }) {
+    uploads++;
+    try {
+      const up = await images.upload(file);
+      if (!fig) return;
+      // Changed in place, so undo and redo bring back the uploaded image.
+      setFigureImage(fig, up);
+      fig.classList.remove('uploading');
+      if (body.isConnected) scheduleSave();
+      else await (closedDocAdds = closedDocAdds.then(() => addToClosedDoc(docId, up)));
+    } catch (err) {
+      fig?.remove();
+      if (body.isConnected) flashStatus(err.message);
+    } finally {
+      uploads--;
+      setTimeout(() => URL.revokeObjectURL(src), 10000);
+    }
+  }
+
+  // addToClosedDoc saves an image whose note was left during the upload. The
+  // note may have changed since, so it goes at the end of the latest version.
+  async function addToClosedDoc(docId, up) {
+    if (docId === currentDocId) {
+      getBody()?.append(imageFigure(up));
+      scheduleSave();
+      return;
+    }
+    await saveNow(false);
+    const r = await fetch(`/docs/${docId}/editor`, { headers: { 'HX-Request': 'true' } }).catch(() => null);
+    if (!r?.ok) return; // deleted meanwhile, or offline
+    const pane = new DOMParser().parseFromString(await r.text(), 'text/html');
+    const content = pane.querySelector('.doc-body');
+    content.append(imageFigure(up));
+    docVersions.set(docId, pane.querySelector('#doc-pane').dataset.docVersion);
+    queueSave({ id: docId, title: pane.querySelector('.doc-title').getAttribute('value') || '', content: cleanHTMLForSave(content) }, false);
+    await saveNow(false);
+  }
+
+  function onImageDrag(e) {
+    if (dragState || !images.hasFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    const body = getBody();
+    body.classList.toggle('drop-images', e.type === 'dragover');
+    if (e.type !== 'drop') return;
+    const r = document.caretRangeFromPoint?.(e.clientX, e.clientY);
+    if (r && body.contains(r.startContainer)) {
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(r);
+      saveRange();
+    }
+    insertImages(images.files(e.dataTransfer));
+  }
+
   function handlePaste(e) {
     e.preventDefault();
     const html = e.clipboardData?.getData('text/html');
     const text = e.clipboardData?.getData('text/plain') || '';
+    const pasted = images.files(e.clipboardData);
+    if (pasted.length && !text) {
+      // A copied picture. One of our own (its HTML says so) needs no upload.
+      const src = html && new DOMParser().parseFromString(html, 'text/html').querySelector('img')?.getAttribute('src');
+      if (!src || !images.idFrom(src)) {
+        insertImages(pasted);
+        return;
+      }
+    }
     if (html) {
       const parsed = new DOMParser().parseFromString(html, 'text/html');
       const wrap = document.createElement('div');
@@ -1195,6 +1428,7 @@
   }
 
   function handleBodyKeydown(e) {
+    if (!e.ctrlKey && !e.metaKey && !e.altKey && handleFigureKey(e)) return;
     if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'h') {
       e.preventDefault();
       toggleSpoiler();
@@ -1324,6 +1558,7 @@
       bodyEl.addEventListener('input', (e) => {
         if (bodyEl.innerHTML === '<br>') bodyEl.innerHTML = '';
         else tryInlineMarkdown(e);
+        if (/^(insertFrom|history)/.test(e.inputType || '')) tidyImages();
         // Text typed into a hidden spoiler (at its edge) shows it.
         if (e.inputType === 'insertText' || e.inputType === 'insertCompositionText') {
           const sp = closestInBody(window.getSelection()?.anchorNode, SPOILER);
@@ -1333,7 +1568,11 @@
         updateToolbarState();
       });
       bodyEl.addEventListener('keydown', handleBodyKeydown);
+      tidyImages();
       bodyEl.addEventListener('paste', handlePaste);
+      bodyEl.addEventListener('pointerdown', onFigurePointerDown);
+      bodyEl.addEventListener('click', onFigureClick);
+      for (const type of ['dragover', 'dragleave', 'drop']) bodyEl.addEventListener(type, onImageDrag);
       bodyEl.addEventListener('pointerdown', onSpoilerPointerDown);
       bodyEl.addEventListener('click', onSpoilerClick);
       bodyEl.addEventListener('touchstart', onSpoilerTouchStart, { passive: true });
@@ -1344,6 +1583,13 @@
     }
 
     if (toolbar) {
+      const imageInput = toolbar.querySelector('.image-input');
+      imageInput?.addEventListener('change', () => {
+        const picked = [...imageInput.files];
+        imageInput.value = '';
+        insertImages(picked);
+      });
+
       toolbar.addEventListener('mousedown', (e) => {
         const btn = e.target.closest('button');
         if (btn && !btn.classList.contains('tb-delete')) {
@@ -1372,6 +1618,10 @@
         }
         if (e.target.closest('[data-action="spoiler"]')) {
           toggleSpoiler();
+          return;
+        }
+        if (e.target.closest('[data-action="image"]')) {
+          toolbar.querySelector('.image-input').click();
           return;
         }
         const stepBtn = e.target.closest('[data-size-step]');
@@ -1427,6 +1677,7 @@
   // ---- global delegated events ----
 
   document.addEventListener('selectionchange', () => {
+    markSelectedFigure();
     if (!selectionInsideBody()) return;
     showSpoilerAtCaret();
     updateToolbarState();
@@ -1557,6 +1808,10 @@
 
   // Drag & drop events delegated on document so they survive #doc-tree swaps.
   document.addEventListener('dragstart', (e) => {
+    if (e.target.closest?.(`.doc-body ${FIGURE}`)) {
+      e.preventDefault();
+      return;
+    }
     const docItem = e.target.closest('.doc-item[draggable="true"]');
     const folderRow = e.target.closest('.folder-row[draggable="true"]');
     if (docItem) {
@@ -1634,6 +1889,11 @@
     if (dirty && e.detail.elt?.closest('.new-doc-btn, .new-doc-cta, .doc-item')) {
       saveNow(false);
     }
+  });
+
+  // Edits (or finished uploads) since that click, before the note is replaced.
+  document.body.addEventListener('htmx:beforeSwap', (e) => {
+    if (dirty && ['doc-pane', 'docs-app'].includes(e.detail.target?.id)) saveNow(false);
   });
 
   const EASE = 'cubic-bezier(0.2, 0, 0, 1)';

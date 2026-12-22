@@ -85,9 +85,13 @@ object Ic {
         "folder-plus", "M12 10v6", "M9 13h6",
         "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
     )
+    private const val FLAG_CLOTH = "M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"
+    val flag = icon("flag", FLAG_CLOTH, "M4 22v-7")
+    val flagFilled = icon("flag-filled", "F$FLAG_CLOTH", FLAG_CLOTH, "M4 22v-7")
     val edit = icon("edit", "M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z")
     val move = icon("move", "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z", "M10 13h6", "m13 10 3 3-3 3")
     val copy = icon("copy", "M11 9h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2v-9a2 2 0 0 1 2-2z", "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1")
+    val image = icon("image", "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", circle(9f, 9f, 2f), "m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21")
     val indent = icon("indent", "M21 6H11", "M21 12H11", "M21 18H11", "m3 8 4 4-4 4")
     val outdent = icon("outdent", "M21 6H11", "M21 12H11", "M21 18H11", "m7 8-4 4 4 4")
     val fingerprint = icon(

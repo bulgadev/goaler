@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"fmt"
 	"html"
 	"sort"
@@ -19,10 +20,16 @@ import (
 // code units (what Kotlin/Java and JavaScript string indices count), not
 // bytes or runes.
 type Block struct {
-	Type   string `json:"type"`             // p h1 h2 h3 bullet number quote code hr
-	Text   string `json:"text"`             // empty for hr
+	Type   string `json:"type"`             // p h1 h2 h3 bullet number quote code hr image
+	Text   string `json:"text"`             // empty for hr and image
 	Indent int    `json:"indent,omitempty"` // list nesting, 0 = top level
 	Spans  []Span `json:"spans,omitempty"`  // inline formatting, sorted, non-overlapping
+
+	// Only for images. The size is in pixels, and set by the server on save.
+	ImageID string `json:"image_id,omitempty"`
+	Alt     string `json:"alt,omitempty"`
+	Width   int    `json:"width,omitempty"`
+	Height  int    `json:"height,omitempty"`
 }
 
 // Span applies inline formatting to Text[Start:End] (UTF-16 offsets).
@@ -41,7 +48,7 @@ type Span struct {
 }
 
 // BlockTypes lists every valid Block.Type.
-var BlockTypes = []string{"p", "h1", "h2", "h3", "bullet", "number", "quote", "code", "hr"}
+var BlockTypes = []string{"p", "h1", "h2", "h3", "bullet", "number", "quote", "code", "hr", "image"}
 
 const (
 	maxIndent        = 8
@@ -374,6 +381,15 @@ func (c *converter) walk(n *xhtml.Node) {
 		c.flush()
 		c.out = append(c.out, Block{Type: "hr"})
 
+	case atom.Img:
+		if id, alt, w, h := htmlImage(n); id != "" {
+			if c.inItem && c.cur != nil && c.cur.n16 == 0 {
+				c.cur = nil // <li><figure>…</figure></li>: no empty bullet before the image
+			}
+			c.flush()
+			c.out = append(c.out, Block{Type: "image", ImageID: id, Alt: alt, Width: w, Height: h})
+		}
+
 	default:
 		c.children(n)
 	}
@@ -419,7 +435,8 @@ func len16(s string) int {
 // ---- blocks -> HTML ----
 
 // ValidateBlocks normalizes client blocks in place: unknown types become
-// paragraphs, indents and span ranges are clamped, spans sorted.
+// paragraphs, indents and span ranges are clamped, spans sorted. Images
+// without a valid id are dropped.
 func ValidateBlocks(blocks []Block) []Block {
 	out := make([]Block, 0, len(blocks))
 	total := 0
@@ -428,8 +445,17 @@ func ValidateBlocks(blocks []Block) []Block {
 			b.Type = "p"
 		}
 		b.Text, b.Spans = normalizeNewlines(b.Text, b.Spans)
-		if b.Type == "hr" {
+		if b.Type == "hr" || b.Type == "image" {
 			b.Text, b.Spans = "", nil
+		}
+		if b.Type == "image" {
+			if !ValidImageID(b.ImageID) {
+				continue
+			}
+			b.Alt = cleanAlt(b.Alt)
+			b.Width, b.Height = imageSize(b.Width, b.Height)
+		} else {
+			b.ImageID, b.Alt, b.Width, b.Height = "", "", 0, 0
 		}
 		if b.Type == "bullet" || b.Type == "number" {
 			// A list item nests at most one level below the item before it
@@ -563,6 +589,10 @@ func BlocksHTML(blocks []Block) (string, error) {
 		switch bl.Type {
 		case "hr":
 			b.WriteString("<hr>")
+		case "image":
+			var fig bytes.Buffer
+			imageFigure(&fig, bl.ImageID, bl.Alt, bl.Width, bl.Height)
+			b.Write(fig.Bytes())
 		case "code":
 			// The parser drops one newline right after <pre>; write one so a
 			// leading newline in the text survives.

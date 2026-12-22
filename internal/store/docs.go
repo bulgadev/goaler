@@ -44,6 +44,36 @@ func (u *UserStore) scanDoc(sc interface{ Scan(...any) error }) (*Doc, error) {
 	return d, nil
 }
 
+// cleanDocHTML sanitizes doc content and returns the images it shows. Images
+// that are not the user's are dropped, and the sizes of the others come from
+// the store rather than from the client.
+func (u *UserStore) cleanDocHTML(q queryer, content string) (string, []string, error) {
+	content = SanitizeHTML(content)
+	ids := HTMLImageIDs(content)
+	if len(ids) == 0 {
+		return content, nil, nil
+	}
+	owned, err := u.ownedImages(q, ids)
+	if err != nil {
+		return "", nil, err
+	}
+	content = sanitizeHTML(content, func(id string) *Image { return owned[id] })
+	var kept []string
+	for _, id := range ids {
+		if owned[id] != nil {
+			kept = append(kept, id)
+		}
+	}
+	return content, kept, nil
+}
+
+// DocHasImages reports whether a doc of the user shows any image.
+func (u *UserStore) DocHasImages(id int64) (bool, error) {
+	var has bool
+	err := u.s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM doc_images l JOIN docs d ON d.id=l.doc_id WHERE d.id=? AND d.user_id=?)`, id, u.userID).Scan(&has)
+	return has, err
+}
+
 func (u *UserStore) CreateDoc(title, content string) (*Doc, error) {
 	return u.CreateDocInFolder(title, content, nil)
 }
@@ -80,8 +110,15 @@ func (u *UserStore) CreateDocInFolder(title, content string, folderID *int64) (*
 	if err != nil {
 		return nil, fmt.Errorf("insert doc: %w", err)
 	}
-	if err := u.sealColumns(tx, "docs", id, []string{"title", "content"}, []string{title, SanitizeHTML(content)}); err != nil {
+	content, images, err := u.cleanDocHTML(tx, content)
+	if err != nil {
+		return nil, err
+	}
+	if err := u.sealColumns(tx, "docs", id, []string{"title", "content"}, []string{title, content}); err != nil {
 		return nil, fmt.Errorf("insert doc: %w", err)
+	}
+	if err := u.setImages(tx, docImages, id, images); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("insert doc: %w", err)
@@ -141,7 +178,10 @@ func (u *UserStore) UpdateDocIfVersion(id int64, title, content string, base int
 // updateDoc skips the write when nothing changed, so an unchanged save
 // neither bumps the version (a spurious conflict elsewhere) nor updated_at.
 func (u *UserStore) updateDoc(id int64, title, content string, base *int64) (*Doc, error) {
-	content = SanitizeHTML(content)
+	content, images, err := u.cleanDocHTML(u.s.db, content)
+	if err != nil {
+		return nil, err
+	}
 	cur, err := u.Doc(id)
 	if err != nil {
 		return nil, err
@@ -163,16 +203,28 @@ func (u *UserStore) updateDoc(id int64, title, content string, base *int64) (*Do
 		q += ` AND version=?`
 		args = append(args, *base)
 	}
-	res, err := u.s.db.Exec(q, args...)
+	tx, err := u.s.db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("update doc: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("update doc: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		tx.Rollback() // frees the one connection
 		cur, err := u.Doc(id)
 		if err != nil {
 			return nil, err
 		}
 		return cur, ErrConflict
+	}
+	if err := u.setImages(tx, docImages, id, images); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("update doc: %w", err)
 	}
 	return u.Doc(id)
 }
@@ -202,6 +254,5 @@ func (u *UserStore) MoveDoc(id int64, folderID *int64) (*Doc, error) {
 }
 
 func (u *UserStore) DeleteDoc(id int64) error {
-	_, err := u.s.db.Exec(`DELETE FROM docs WHERE id=? AND user_id=?`, id, u.userID)
-	return err
+	return u.deleteWithImages("docs", docImages, id)
 }

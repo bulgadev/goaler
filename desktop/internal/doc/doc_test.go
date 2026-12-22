@@ -416,3 +416,128 @@ func TestSpoilerRoundTripAndMarkdown(t *testing.T) {
 		t.Fatal("toggle spoiler")
 	}
 }
+
+var pic = api.Block{Type: "image", ImageID: "abcdefghijklmnopqrstuv", Alt: "A [cat]", Width: 640, Height: 480}
+
+func TestImageRoundTripAndText(t *testing.T) {
+	d, _ := newDoc(t, api.Block{Type: "p", Text: "a"}, pic, api.Block{Type: "p", Text: "b"})
+	if got := d.Snapshot(); !reflect.DeepEqual(got[1], pic) {
+		t.Fatalf("image changed: %+v", got[1])
+	}
+	if got, want := Markdown("", d.Blocks), "a\n\n![A \\[cat\\]](/images/abcdefghijklmnopqrstuv)\n\nb\n"; got != want {
+		t.Fatalf("markdown %q, want %q", got, want)
+	}
+	d.SetCaret(Pos{0, 1}, false)
+	d.Right(false)
+	if d.Caret != (Pos{2, 0}) {
+		t.Fatalf("right went to %v, want past the image", d.Caret)
+	}
+	d.Left(false)
+	if d.Caret != (Pos{0, 1}) {
+		t.Fatalf("left went to %v", d.Caret)
+	}
+	// An image alone is content, and there is still a line to type on.
+	d, _ = newDoc(t, pic)
+	if got := types(d); !reflect.DeepEqual(got, []string{"image", "p"}) {
+		t.Fatalf("blocks %v", got)
+	}
+}
+
+func TestInsertImage(t *testing.T) {
+	ref := ImageRef{ID: "x", W: 10, H: 10}
+	for _, c := range []struct {
+		name  string
+		block api.Block
+		at    int
+		types []string
+		texts []string
+		caret Pos
+	}{
+		{"empty note", api.Block{Type: "p"}, 0, []string{"image", "p"}, []string{"", ""}, Pos{1, 0}},
+		{"start", api.Block{Type: "h1", Text: "ab"}, 0, []string{"image", "h1"}, []string{"", "ab"}, Pos{1, 0}},
+		{"middle", api.Block{Type: "p", Text: "ab"}, 1, []string{"p", "image", "p"}, []string{"a", "", "b"}, Pos{2, 0}},
+		{"end", api.Block{Type: "bullet", Text: "ab"}, 2, []string{"bullet", "image", "bullet"}, []string{"ab", "", ""}, Pos{2, 0}},
+	} {
+		d, _ := newDoc(t, c.block)
+		d.SetCaret(Pos{0, c.at}, false)
+		before := d.Snapshot()
+		d.InsertImage(ref)
+		after := d.Snapshot()
+		if !reflect.DeepEqual(types(d), c.types) || !reflect.DeepEqual(texts(d), c.texts) || d.Caret != c.caret {
+			t.Errorf("%s: %v %q caret %v", c.name, types(d), texts(d), d.Caret)
+		}
+		d.Undo()
+		if !reflect.DeepEqual(d.Snapshot(), before) {
+			t.Errorf("%s: undo left %+v", c.name, d.Snapshot())
+		}
+		d.Redo()
+		if !reflect.DeepEqual(d.Snapshot(), after) {
+			t.Errorf("%s: redo gave %+v", c.name, d.Snapshot())
+		}
+	}
+}
+
+func TestDeleteImage(t *testing.T) {
+	load := func() *Doc {
+		d, _ := newDoc(t, api.Block{Type: "p", Text: "a"}, pic, pic, api.Block{Type: "h2", Text: "b"})
+		return d
+	}
+	del := map[string]func(d *Doc){
+		"backspace after": func(d *Doc) { d.SetCaret(Pos{3, 0}, false); d.Blocks[3].Type = P; d.Backspace() },
+		"delete before":   func(d *Doc) { d.SetCaret(Pos{0, 1}, false); d.Delete() },
+		"select first":    func(d *Doc) { d.SelectAtomic(1); d.Backspace() },
+		"select second":   func(d *Doc) { d.SelectAtomic(2); d.Delete() },
+	}
+	for name, f := range del {
+		d := load()
+		f(d)
+		if got := types(d); len(got) != 3 || got[1] != "image" || d.Blocks[1].Image == nil || string(d.Blocks[2].Text) != "b" {
+			t.Errorf("%s: %v", name, got)
+			continue
+		}
+		if d.Blocks[d.Caret.B].Atomic() {
+			t.Errorf("%s: caret on the image", name)
+		}
+		d.Undo()
+		if got := d.Snapshot(); len(got) != 4 || got[1].ImageID != pic.ImageID || got[2].ImageID != pic.ImageID {
+			t.Errorf("%s: undo gave %+v", name, got)
+		}
+	}
+}
+
+func TestCopyPasteImage(t *testing.T) {
+	d, _ := newDoc(t, api.Block{Type: "p", Text: "a"}, pic, pic, api.Block{Type: "p", Text: "b"})
+	d.SelectAtomic(1)
+	if d.SelectedImage() != 1 {
+		t.Fatal("not selected")
+	}
+	if got := d.SelectedText(); got != "A [cat]\n" {
+		t.Fatalf("text %q", got)
+	}
+	f := d.SelectedFragment()
+	d.SetCaret(Pos{3, 1}, false)
+	d.PasteFragment(f)
+	if got := types(d); !reflect.DeepEqual(got, []string{"p", "image", "image", "p", "image", "p"}) || d.Blocks[4].Image.ID != pic.ImageID {
+		t.Fatalf("pasted %v", got)
+	}
+	d.SelectAll()
+	f = d.SelectedFragment()
+	d.DocEnd(false)
+	d.PasteFragment(f)
+	n := 0
+	for _, b := range d.Snapshot() {
+		if b.Type == "image" && b.ImageID == pic.ImageID {
+			n++
+		}
+	}
+	if n != 6 {
+		t.Fatalf("%d images after pasting all, want 6", n)
+	}
+	// Typing over a selected image must not crash or lose the text around it.
+	d, _ = newDoc(t, pic, pic)
+	d.SelectAtomic(0)
+	d.Insert("x")
+	if got := d.PlainText(); got != "A [cat]\nx" && got != "A [cat]\nx\n" {
+		t.Fatalf("typed over image: %q %v", got, types(d))
+	}
+}

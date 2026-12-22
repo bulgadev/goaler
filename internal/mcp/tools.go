@@ -39,6 +39,10 @@ var (
 	}
 )
 
+// maxImageContent bounds the image get_image returns, before base64. Models
+// and MCP clients cap messages at a few MB.
+const maxImageContent = 3 << 20
+
 // ---- wire output structs ----
 
 type goalOut struct {
@@ -57,12 +61,20 @@ type pointsOut struct {
 }
 
 type noteOut struct {
-	ID        int64  `json:"id"`
-	Title     string `json:"title"`
-	Body      string `json:"body"`
-	Color     string `json:"color"`
-	Pinned    bool   `json:"pinned"`
-	UpdatedAt string `json:"updated_at"`
+	ID        int64      `json:"id"`
+	Title     string     `json:"title"`
+	Body      string     `json:"body"`
+	Color     string     `json:"color"`
+	Pinned    bool       `json:"pinned"`
+	UpdatedAt string     `json:"updated_at"`
+	Images    []imageOut `json:"images,omitempty"`
+}
+
+type imageOut struct {
+	ID     string `json:"id"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	Mime   string `json:"mime"`
 }
 
 type folderOut struct {
@@ -110,7 +122,12 @@ func toGoalOut(us *store.UserStore, g *store.Goal) goalOut {
 }
 
 func toNoteOut(n *store.Note) noteOut {
+	var images []imageOut
+	for _, i := range n.Images {
+		images = append(images, imageOut{ID: i.ID, Width: i.Width, Height: i.Height, Mime: i.Mime})
+	}
 	return noteOut{
+		Images:    images,
 		ID:        n.ID,
 		Title:     n.Title,
 		Body:      n.Body,
@@ -271,7 +288,7 @@ func (svc *Service) registerReadTools(s *sdkmcp.Server) {
 	}
 	sdkmcp.AddTool(s, &sdkmcp.Tool{
 		Name:        "get_doc",
-		Description: "Read a single long-form document by ID, returning its Markdown content and current version.",
+		Description: "Read a single long-form document by ID, returning its Markdown content and current version. Images appear as ![alt](/images/ID); use get_image to look at one.",
 		Annotations: annReadOnly,
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in getDocIn) (*sdkmcp.CallToolResult, docOut, error) {
 		us, _, err := svc.userStore(ctx)
@@ -283,6 +300,44 @@ func (svc *Service) registerReadTools(s *sdkmcp.Server) {
 			return nil, docOut{}, mapStoreErr(err)
 		}
 		return nil, toDocOut(d), nil
+	})
+
+	type getImageIn struct {
+		ID   string `json:"id" jsonschema:"Image ID: from a sticky note's images, or the last part of /images/ID in a document's Markdown."`
+		Size string `json:"size,omitempty" jsonschema:"thumb (default, up to 480 px wide) or full (up to 2048 px)."`
+	}
+	sdkmcp.AddTool(s, &sdkmcp.Tool{
+		Name:        "get_image",
+		Description: "Look at an image attached to a sticky note or embedded in a document.",
+		Annotations: annReadOnly,
+	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in getImageIn) (*sdkmcp.CallToolResult, any, error) {
+		us, _, err := svc.userStore(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
+		if in.Size != "" && in.Size != "thumb" && in.Size != "full" {
+			return nil, nil, errors.New("size must be thumb or full")
+		}
+		id := strings.TrimPrefix(strings.TrimSpace(in.ID), "/images/")
+		data, mime, err := us.ImageData(id, in.Size != "full")
+		if err != nil {
+			return nil, nil, mapStoreErr(err)
+		}
+		note := ""
+		if len(data) > maxImageContent && in.Size == "full" {
+			if data, mime, err = us.ImageData(id, true); err != nil {
+				return nil, nil, mapStoreErr(err)
+			}
+			note = "The full image is too large to return; this is its thumbnail."
+		}
+		if len(data) > maxImageContent {
+			return nil, nil, errors.New("image is too large to return")
+		}
+		res := &sdkmcp.CallToolResult{Content: []sdkmcp.Content{&sdkmcp.ImageContent{Data: data, MIMEType: mime}}}
+		if note != "" {
+			res.Content = append(res.Content, &sdkmcp.TextContent{Text: note})
+		}
+		return res, nil, nil
 	})
 
 	type searchIn struct {
@@ -586,7 +641,7 @@ func (svc *Service) registerWriteTools(s *sdkmcp.Server) {
 		if err != nil {
 			return nil, noteOut{}, mapStoreErr(err)
 		}
-		title, body, color := cur.Title, cur.Body, cur.Color
+		title, body, color := cur.Title, cur.Body, cur.Color // images stay as they are
 		if in.Title != nil {
 			title = *in.Title
 		}
@@ -663,7 +718,7 @@ func (svc *Service) registerWriteTools(s *sdkmcp.Server) {
 	}
 	sdkmcp.AddTool(s, &sdkmcp.Tool{
 		Name:        "update_doc",
-		Description: "Update a document's title and/or Markdown body. Pass base_version from get_doc to prevent overwriting concurrent edits.",
+		Description: "Update a document's title and/or Markdown body. Pass base_version from get_doc to prevent overwriting concurrent edits. Keep ![alt](/images/ID) lines from get_doc: leaving one out removes that image.",
 		Annotations: annWriteIdem,
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, in updateDocIn) (*sdkmcp.CallToolResult, docOut, error) {
 		us, err := svc.writeStore(ctx)

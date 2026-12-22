@@ -25,6 +25,7 @@ type Note struct {
 	Body      string
 	Color     string
 	Pinned    bool
+	Images    []*Image // in order, at most MaxNoteImages
 	CreatedAt time.Time
 	UpdatedAt time.Time
 }
@@ -57,7 +58,63 @@ func normColor(c string) string {
 	return "default"
 }
 
+// noteImages loads the images of the user's notes (of all of them when
+// noteID is 0), by note id, in order.
+func (u *UserStore) noteImages(noteID int64) (map[int64][]*Image, error) {
+	q := `SELECT l.note_id, ` + imageCols + ` FROM note_images l
+		JOIN images i ON i.id=l.image_id JOIN notes n ON n.id=l.note_id
+		WHERE n.user_id=? AND i.user_id=?`
+	args := []any{u.userID, u.userID}
+	if noteID != 0 {
+		q += ` AND n.id=?`
+		args = append(args, noteID)
+	}
+	rows, err := u.s.db.Query(q+` ORDER BY l.note_id, l.position`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("list note images: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64][]*Image{}
+	for rows.Next() {
+		var note int64
+		img, err := u.scanImage(rows, &note)
+		if err != nil {
+			return nil, err
+		}
+		out[note] = append(out[note], img)
+	}
+	return out, rows.Err()
+}
+
+// setNoteImages checks ids and makes them the images of a note.
+func (u *UserStore) setNoteImages(tx *sql.Tx, noteID int64, ids []string) error {
+	var unique []string
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if !seen[id] {
+			seen[id] = true
+			unique = append(unique, id)
+		}
+	}
+	if len(unique) > MaxNoteImages {
+		return ErrTooManyImages
+	}
+	owned, err := u.ownedImages(tx, unique)
+	if err != nil {
+		return err
+	}
+	if len(owned) != len(unique) {
+		return ErrUnknownImage
+	}
+	return u.setImages(tx, noteImages, noteID, unique)
+}
+
 func (u *UserStore) CreateNote(title, body, color string) (*Note, error) {
+	return u.CreateNoteWithImages(title, body, color, nil)
+}
+
+// CreateNoteWithImages creates a note showing the images imageIDs, in order.
+func (u *UserStore) CreateNoteWithImages(title, body, color string, imageIDs []string) (*Note, error) {
 	if _, err := u.key(); err != nil {
 		return nil, err
 	}
@@ -81,6 +138,9 @@ func (u *UserStore) CreateNote(title, body, color string) (*Note, error) {
 	if err := u.sealColumns(tx, "notes", id, []string{"title", "body"}, []string{title, body}); err != nil {
 		return nil, fmt.Errorf("insert note: %w", err)
 	}
+	if err := u.setNoteImages(tx, id, imageIDs); err != nil {
+		return nil, err
+	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("insert note: %w", err)
 	}
@@ -98,6 +158,11 @@ func (u *UserStore) Note(id int64) (*Note, error) {
 	if err != nil {
 		return nil, fmt.Errorf("get note: %w", err)
 	}
+	images, err := u.noteImages(id)
+	if err != nil {
+		return nil, err
+	}
+	n.Images = images[id]
 	return n, nil
 }
 
@@ -122,10 +187,28 @@ func (u *UserStore) Notes() ([]*Note, error) {
 		}
 		notes = append(notes, n)
 	}
-	return notes, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close() // frees the one connection for the next query
+	images, err := u.noteImages(0)
+	if err != nil {
+		return nil, err
+	}
+	for _, n := range notes {
+		n.Images = images[n.ID]
+	}
+	return notes, nil
 }
 
+// UpdateNote saves a note and leaves its images alone.
 func (u *UserStore) UpdateNote(id int64, title, body, color string) (*Note, error) {
+	return u.UpdateNoteWithImages(id, title, body, color, nil)
+}
+
+// UpdateNoteWithImages saves a note. Unless imageIDs is nil, those become its
+// images, in order.
+func (u *UserStore) UpdateNoteWithImages(id int64, title, body, color string, imageIDs *[]string) (*Note, error) {
 	sealedTitle, err := u.seal("notes", "title", id, title)
 	if err != nil {
 		return nil, err
@@ -134,7 +217,12 @@ func (u *UserStore) UpdateNote(id int64, title, body, color string) (*Note, erro
 	if err != nil {
 		return nil, err
 	}
-	res, err := u.s.db.Exec(
+	tx, err := u.s.db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("update note: %w", err)
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec(
 		`UPDATE notes SET title=?, body=?, color=?, updated_at=? WHERE id=? AND user_id=?`,
 		sealedTitle, sealedBody, normColor(color), u.s.now().Unix(), id, u.userID,
 	)
@@ -143,6 +231,14 @@ func (u *UserStore) UpdateNote(id int64, title, body, color string) (*Note, erro
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil, ErrNotFound
+	}
+	if imageIDs != nil {
+		if err := u.setNoteImages(tx, id, *imageIDs); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("update note: %w", err)
 	}
 	return u.Note(id)
 }
@@ -162,6 +258,5 @@ func (u *UserStore) TogglePin(id int64) (*Note, error) {
 }
 
 func (u *UserStore) DeleteNote(id int64) error {
-	_, err := u.s.db.Exec(`DELETE FROM notes WHERE id=? AND user_id=?`, id, u.userID)
-	return err
+	return u.deleteWithImages("notes", noteImages, id)
 }

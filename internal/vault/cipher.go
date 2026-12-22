@@ -46,6 +46,23 @@ func TokenWrapAAD(domain TokenDomain, userID int64, tokenID string) string {
 	return "goaler:v1:dek:" + string(domain) + ":user:" + strconv.FormatInt(userID, 10) + ":" + tokenID
 }
 
+// ImagePart names one encrypted piece of an image; it is part of the
+// associated data, so a thumbnail can't stand in for the full image.
+type ImagePart string
+
+const (
+	ImageBlob  ImagePart = "blob"
+	ImageThumb ImagePart = "thumb"
+	ImageMeta  ImagePart = "meta"
+)
+
+// ImageAAD binds one part of an image to its owner and id. Image ids are
+// random strings chosen before anything is written, so both the files and the
+// metadata row can be bound from the first write.
+func ImageAAD(userID int64, part ImagePart, imageID string) string {
+	return "goaler:v1:user:" + strconv.FormatInt(userID, 10) + ":images:" + string(part) + ":" + imageID
+}
+
 // Seal encrypts plaintext under key with XChaCha20-Poly1305 and a fresh
 // random 192-bit nonce, returning
 //
@@ -91,6 +108,51 @@ func Open(key []byte, envelope, aad string) ([]byte, error) {
 	}
 	nonce, ct := raw[:chacha20poly1305.NonceSizeX], raw[chacha20poly1305.NonceSizeX:]
 	pt, err := aead.Open(ct[:0], nonce, ct, []byte(aad))
+	if err != nil {
+		return nil, ErrDecrypt
+	}
+	return pt, nil
+}
+
+// binaryV1 starts every SealBytes output, like EnvelopePrefix for strings.
+const binaryV1 = 0x01
+
+// SealBytes is Seal for binary files: the result is raw bytes, without the
+// third that base64 would add.
+//
+//	0x01 || nonce(24) || ciphertext || tag(16)
+func SealBytes(key, plaintext []byte, aad string) ([]byte, error) {
+	if err := checkKey(key); err != nil {
+		return nil, err
+	}
+	aead, err := chacha20poly1305.NewX(key)
+	if err != nil {
+		return nil, err
+	}
+	const head = 1 + chacha20poly1305.NonceSizeX
+	buf := make([]byte, head, head+len(plaintext)+chacha20poly1305.Overhead)
+	buf[0] = binaryV1
+	if _, err := rand.Read(buf[1:head]); err != nil {
+		return nil, fmt.Errorf("vault: nonce: %w", err)
+	}
+	return aead.Seal(buf, buf[1:head], plaintext, []byte(aad)), nil
+}
+
+// OpenBytes authenticates and decrypts the output of SealBytes, with the same
+// errors as Open. sealed is left untouched.
+func OpenBytes(key, sealed []byte, aad string) ([]byte, error) {
+	if err := checkKey(key); err != nil {
+		return nil, err
+	}
+	const head = 1 + chacha20poly1305.NonceSizeX
+	if len(sealed) < head+chacha20poly1305.Overhead || sealed[0] != binaryV1 {
+		return nil, ErrMalformed
+	}
+	aead, err := chacha20poly1305.NewX(key)
+	if err != nil {
+		return nil, err
+	}
+	pt, err := aead.Open(nil, sealed[1:head], sealed[head:], []byte(aad))
 	if err != nil {
 		return nil, ErrDecrypt
 	}

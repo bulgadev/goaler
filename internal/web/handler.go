@@ -163,6 +163,7 @@ func NewHandler(s *store.Store, opts ...Option) http.Handler {
 	mux.HandleFunc("DELETE /notes/{id}", h.deleteNote)
 
 	h.routesDocs(mux)
+	h.routesImages(mux)
 	h.routesSettings(mux)
 	h.routesCalendar(mux)
 	if h.enableMCP {
@@ -195,9 +196,10 @@ func NewHandler(s *store.Store, opts ...Option) http.Handler {
 
 // contentSecurityPolicy allows only same-origin scripts (no inline scripts, no
 // eval: htmx runs with allowEval=false). Inline style attributes stay allowed
-// for templ-generated indentation and htmx's indicator styles.
+// for templ-generated indentation and htmx's indicator styles. blob: images
+// are local previews of files being uploaded.
 const contentSecurityPolicy = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-	"img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'self'; " +
+	"img-src 'self' data: blob:; font-src 'self'; object-src 'none'; base-uri 'self'; " +
 	"frame-ancestors 'none'; form-action 'self'"
 
 func (h *handler) securityHeaders(next http.Handler) http.Handler {
@@ -213,7 +215,11 @@ func (h *handler) securityHeaders(next http.Handler) http.Handler {
 func (h *handler) limitBody(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Body != nil && (r.Method == http.MethodPost || r.Method == http.MethodPut || r.Method == http.MethodPatch) {
-			r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+			limit := int64(maxBodyBytes)
+			if isImageUpload(r) {
+				limit = maxImageBody
+			}
+			r.Body = http.MaxBytesReader(w, r.Body, limit)
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -661,15 +667,47 @@ func noteForm(r *http.Request) (title, body, color string) {
 		r.FormValue("color")
 }
 
+// noteFormImages reads the popup's images, in order. One that is gone
+// (uploaded, then left in an open popup for over a day) is skipped rather
+// than losing the text with it.
+func noteFormImages(us *store.UserStore, r *http.Request) ([]string, error) {
+	ids := []string{}
+	owned, err := us.OwnedImages(r.Form["image_ids"])
+	if err != nil {
+		return nil, err
+	}
+	for _, id := range r.Form["image_ids"] {
+		if owned[id] != nil {
+			ids = append(ids, id)
+			delete(owned, id)
+		}
+	}
+	return ids, nil
+}
+
+func failNote(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, store.ErrTooManyImages) {
+		http.Error(w, "too many images", http.StatusBadRequest)
+		return
+	}
+	fail(w, r, err)
+}
+
 func (h *handler) createNote(w http.ResponseWriter, r *http.Request) {
 	title, body, color := noteForm(r)
-	if title == "" && strings.TrimSpace(body) == "" {
+	us := h.userStore(r)
+	images, err := noteFormImages(us, r)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	if title == "" && strings.TrimSpace(body) == "" && len(images) == 0 {
 		closeModal(w)
 		w.WriteHeader(http.StatusNoContent) // nothing to save; htmx leaves the grid alone
 		return
 	}
-	if _, err := h.userStore(r).CreateNote(title, body, color); err != nil {
-		fail(w, r, err)
+	if _, err := us.CreateNoteWithImages(title, body, color, images); err != nil {
+		failNote(w, r, err)
 		return
 	}
 	closeModal(w)
@@ -702,14 +740,19 @@ func (h *handler) updateNote(w http.ResponseWriter, r *http.Request) {
 	}
 	title, body, color := noteForm(r)
 	us := h.userStore(r)
-	if title == "" && strings.TrimSpace(body) == "" {
+	images, err := noteFormImages(us, r)
+	if err != nil {
+		fail(w, r, err)
+		return
+	}
+	if title == "" && strings.TrimSpace(body) == "" && len(images) == 0 {
 		// Keep-style: emptying a note deletes it.
 		err = us.DeleteNote(id)
 	} else {
-		_, err = us.UpdateNote(id, title, body, color)
+		_, err = us.UpdateNoteWithImages(id, title, body, color, &images)
 	}
 	if err != nil {
-		fail(w, r, err)
+		failNote(w, r, err)
 		return
 	}
 	closeModal(w)

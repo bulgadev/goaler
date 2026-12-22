@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -39,6 +40,25 @@ func envBool(key string, fallback bool) bool {
 	return b
 }
 
+// parseSize reads a byte count such as "1048576", "500M" or "2GiB" (binary
+// units).
+func parseSize(v string) (int64, error) {
+	num := strings.ToUpper(strings.TrimSpace(v))
+	num = strings.TrimSuffix(strings.TrimSuffix(num, "B"), "I")
+	shift := 0
+	for i, unit := range []string{"K", "M", "G", "T"} {
+		if n, ok := strings.CutSuffix(num, unit); ok {
+			num, shift = n, 10*(i+1)
+			break
+		}
+	}
+	n, err := strconv.ParseInt(strings.TrimSpace(num), 10, 64)
+	if err != nil || n < 0 || n > math.MaxInt64>>shift {
+		return 0, fmt.Errorf("invalid size %q (use bytes, or a number with K, M, G or T)", v)
+	}
+	return n << shift, nil
+}
+
 // claim moves pre-multiuser rows into u, encrypting them when dek is set.
 func claim(s *store.Store, u *store.User, dek []byte) {
 	st, err := s.ClaimLegacyData(u.ID, dek)
@@ -62,6 +82,9 @@ func main() {
 	githubURL := flag.String("github-url", envString("GOALER_GITHUB_URL", "https://github.com/bulgadev/goaler"), "GitHub repository URL")
 	trustProxy := flag.Bool("trust-proxy", envBool("GOALER_TRUST_PROXY", false), "behind a reverse proxy: trust X-Forwarded-Proto and the rightmost X-Forwarded-For hop (CF-Connecting-IP if no X-Forwarded-For)")
 
+	blobDir := flag.String("blob-dir", envString("GOALER_BLOB_DIR", ""), `directory for encrypted image files (default: "blobs" beside the database)`)
+	maxUserStorage := flag.String("max-user-storage", envString("GOALER_MAX_USER_STORAGE", "500M"), "image storage per user, in bytes or with a K, M, G or T suffix")
+
 	// One-shot administrative flags (exit after running).
 	createUser := flag.String("create-user", "", "create a user account and exit (provide password via GOALER_USER_PASSWORD)")
 	userEmail := flag.String("user-email", "", "optional email when using -create-user")
@@ -70,11 +93,19 @@ func main() {
 	vacuum := flag.Bool("vacuum", false, "rewrite the database without free pages (VACUUM + WAL truncate), scrubbing deleted or pre-encryption plaintext, and exit")
 	flag.Parse()
 
+	quota, err := parseSize(*maxUserStorage)
+	if err != nil {
+		log.Fatalf("-max-user-storage: %v", err)
+	}
 	s, err := store.Open(*dbPath)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer s.Close()
+	s.SetMaxUserStorage(quota)
+	if *blobDir != "" {
+		s.SetBlobDir(*blobDir)
+	}
 
 	if *vacuum {
 		if err := s.ScrubFreePages(); err != nil {
@@ -142,18 +173,31 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// Periodically prune expired login sessions until shutdown.
+	collectImages := func() {
+		images, files, err := s.CollectImages()
+		if err != nil {
+			log.Printf("collect images: %v", err)
+		}
+		if images > 0 || files > 0 {
+			log.Printf("removed %d unused image(s) and %d stray image file(s)", images, files)
+		}
+	}
+
+	// Periodically prune expired login sessions and unused images until
+	// shutdown. Images also on start: a busy deploy day may never reach a tick.
 	pruneDone := make(chan struct{})
 	go func() {
 		defer close(pruneDone)
 		ticker := time.NewTicker(6 * time.Hour)
 		defer ticker.Stop()
+		collectImages()
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
 				_ = s.PruneExpiredSessions()
+				collectImages()
 			}
 		}
 	}()

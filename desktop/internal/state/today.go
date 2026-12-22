@@ -219,14 +219,18 @@ func (a *App) setNotes(f func([]api.Note) []api.Note) {
 
 // SaveNote creates (id 0) or updates a sticky note; an emptied note is
 // deleted. done(false) on failure.
-func (a *App) SaveNote(id int64, title, body, color string, pinned bool, done func(bool)) {
-	empty := title == "" && body == ""
+func (a *App) SaveNote(id int64, title, body, color string, pinned bool, images []api.Image, done func(bool)) {
+	empty := title == "" && body == "" && len(images) == 0
+	ids := make([]string, len(images))
+	for i, img := range images {
+		ids[i] = img.ID
+	}
 	if id == 0 {
 		if empty {
 			done(true)
 			return
 		}
-		Async(a, func() (api.Note, error) { return a.API.CreateNote(title, body, color, pinned) }, func(n api.Note, err error) {
+		Async(a, func() (api.Note, error) { return a.API.CreateNote(title, body, color, pinned, ids) }, func(n api.Note, err error) {
 			if err != nil {
 				a.Fail(err, false)
 				done(false)
@@ -237,7 +241,7 @@ func (a *App) SaveNote(id int64, title, body, color string, pinned bool, done fu
 		})
 		return
 	}
-	Async(a, func() (*api.Note, error) { return a.API.UpdateNote(id, title, body, color, pinned) }, func(n *api.Note, err error) {
+	Async(a, func() (*api.Note, error) { return a.API.UpdateNote(id, title, body, color, pinned, ids) }, func(n *api.Note, err error) {
 		if err != nil {
 			a.Fail(err, false)
 			done(false)
@@ -274,5 +278,5 @@ func (a *App) DeleteNote(id int64, done func(bool)) {
 
 // TogglePin pins or unpins a note from the grid.
 func (a *App) TogglePin(n api.Note) {
-	a.SaveNote(n.ID, n.Title, n.Body, n.Color, !n.Pinned, func(bool) {})
+	a.SaveNote(n.ID, n.Title, n.Body, n.Color, !n.Pinned, n.Images, func(bool) {})
 }

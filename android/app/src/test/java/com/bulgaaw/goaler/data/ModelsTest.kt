@@ -63,4 +63,44 @@ class ModelsTest {
         assertFalse(f.goals.first { it.id == 3L }.done)
         assertEquals(3000L, t.nextReset(1000))
     }
+
+    @Test
+    fun flags() {
+        val t = json.decodeFromString<Today>(
+            """{"goals":[{"id":1,"title":"a","kind":"once","points":1,"tag_id":7},
+              {"id":2,"title":"b","kind":"once","points":1,"tag_id":null},
+              {"id":3,"title":"c","kind":"once","points":1,"tag_id":8}],
+              "tags":[{"id":7,"name":"Work","color":"red","hidden":true},{"id":8,"name":"Home","color":"blue","hidden":false}]}""",
+        )
+        assertEquals(7L, t.goals[0].tagId)
+        assertNull(t.goals[1].tagId)
+        assertEquals(listOf(2L, 3L), t.visibleGoals().map { it.id })
+        assertEquals("Home", t.tag(8)?.name)
+        assertNull(t.tag(null))
+
+        assertEquals("green", newTagColor(t.tags))
+        assertEquals("orange", nextTagColor("red"))
+        assertEquals("red", nextTagColor("pink"))
+        assertEquals("Deep work", cleanTagName("  Deep \t  work "))
+        assertEquals(40, cleanTagName("x".repeat(60)).length)
+    }
+
+    @Test fun imagesOnTheWire() {
+        val n = json.decodeFromString<Note>(
+            """{"id":1,"images":[{"id":"a","width":640,"height":480,"mime":"image/jpeg"}]}""",
+        )
+        assertEquals(listOf(NoteImage("a", 640, 480)), n.images)
+        assertEquals(emptyList<NoteImage>(), json.decodeFromString<Note>("""{"id":1}""").images)
+        val b = n.images[0].block()
+        assertEquals("""{"type":"image","image_id":"a","width":640,"height":480}""", json.encodeToString(Block.serializer(), b))
+        assertEquals(b, json.decodeFromString<Block>("""{"type":"image","text":"","image_id":"a","width":640,"height":480}"""))
+    }
+
+    @Test fun imagesShrinkToTheServerSize() {
+        assertEquals(2048 to 1536, fitWithin(4000, 3000, 2048))
+        assertEquals(100 to 50, fitWithin(100, 50, 2048))
+        assertEquals(1 to 2048, fitWithin(1, 100_000, 2048))
+        assertEquals(1, sampleSize(2048, 10, 2048))
+        assertEquals(2, sampleSize(4000, 3000, 2048))
+    }
 }

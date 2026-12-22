@@ -21,14 +21,14 @@ docker run -d --name goaler \
   goaler:local
 ```
 
-Everything is stored in one SQLite file (`/data/goaler.db`). No external database, cache, or mail server is required.
+Everything is stored in `/data`: one SQLite file (`goaler.db`) and the encrypted image files (`blobs/`). Back up both together. No external database, cache, or mail server is required.
 
 ## Run from source
 
 Requires Go 1.26 or newer. `templ` is pinned in `go.mod` and runs via `go tool templ`.
 
 ```sh
-make web            # http://localhost:8080, data in ./goaler.db
+make web            # http://localhost:8080, data in ./goaler.db and ./blobs
 make test           # go tool templ generate, go vet, go test
 make desktop         # run the desktop client
 make desktop-build   # -> desktop/build/bin/goaler
@@ -44,6 +44,8 @@ Server flags and environment variables:
 |---|---|---|---|
 | `-addr` | `GOALER_ADDR` | `:8080` | Listen address |
 | `-db` | `GOALER_DB` | `goaler.db` | SQLite database path |
+| `-blob-dir` | `GOALER_BLOB_DIR` | `blobs` beside the database | Directory for encrypted image files |
+| `-max-user-storage` | `GOALER_MAX_USER_STORAGE` | `500M` | Image storage per user, in bytes or with a `K`, `M`, `G` or `T` suffix |
 | `-allow-signup` | `GOALER_ALLOW_SIGNUP` | `true` | Allow account registration at `/signup` |
 | `-public-url` | `GOALER_PUBLIC_URL` | `""` | Canonical base URL for SEO tags and Secure cookies |
 | `-trust-proxy` | `GOALER_TRUST_PROXY` | `false` | Behind a reverse proxy or Cloudflare Tunnel: trust `X-Forwarded-Proto` and use the rightmost `X-Forwarded-For` hop as the client IP (`CF-Connecting-IP` only when there is no `X-Forwarded-For`) |
@@ -97,6 +99,7 @@ A goal can carry one colored flag: the flag button at the bottom of the goal pop
 
 - The Todo view keeps colored quick notes below the goal checklist. Clicking outside a popup saves it; Escape discards; clearing a note deletes it.
 - The Notes tab (`/docs`) provides a rich-text editor with nested folders, drag-and-drop moving, inline Markdown shortcuts (`**bold**`, `*italic*`, `` `code` ``, `||spoiler||`, `---`), spoilers for active recall (hidden until clicked, click again or Esc to hide; Ctrl+Shift+H), autosave, and `.md` export. HTML is sanitized server-side on save.
+- Both take images: pick, paste or drop them (up to 10 per sticky note). JPEG, PNG, GIF and WebP up to 10 MB are accepted, turned upright, scaled down to 2048 px and stripped of metadata such as the GPS position. Animated GIFs up to 5 MB stay animated. A removed image is deleted from the server after a day, and until then still counts toward the storage limit.
 
 ### Calendar
 
@@ -147,11 +150,11 @@ Debug builds may reach `http://10.0.2.2` (the host machine from the emulator); r
 
 ### JSON API
 
-`/api/v1` serves the mobile app. Clients sign in with `POST /api/v1/login` and send `Authorization: Bearer <token>`; app sessions last a year. Sign-up (and a first login on an account that predates encryption) returns a one-time `recovery_key` and its `recovery_key_id`. Once the user has saved it, confirm with `POST /api/v1/me/recovery-key/ack` and `{"recovery_key_id": "..."}`, which returns `204`. Until then, the user object (`GET /api/v1/me`) reports `"recovery_key_pending": true`. `POST /api/v1/recover` takes `username`, `recovery_key` and `new_password`; `POST /api/v1/me/recovery-key` takes `current_password` and returns a new key. All of these fields are additive: older clients ignore them. Goals also carry a `tag_id` (their flag, or `null`), `GET /api/v1/today` lists the flags under `tags` (`id`, `name`, `color`, `hidden`), and goal create and update accept `tag_id` (`0` clears it). Write bodies must be `application/json`. `POST` creates accept an `Idempotency-Key` header so retries do not duplicate items. Notes carry a `version`; a stale `PUT /api/v1/docs/{id}` returns `409` with the current note. Errors look like `{"error":"code","message":"..."}`; see the comment at the top of `internal/web/api.go` for the codes.
+`/api/v1` serves the mobile app. Clients sign in with `POST /api/v1/login` and send `Authorization: Bearer <token>`; app sessions last a year. Sign-up (and a first login on an account that predates encryption) returns a one-time `recovery_key` and its `recovery_key_id`. Once the user has saved it, confirm with `POST /api/v1/me/recovery-key/ack` and `{"recovery_key_id": "..."}`, which returns `204`. Until then, the user object (`GET /api/v1/me`) reports `"recovery_key_pending": true`. `POST /api/v1/recover` takes `username`, `recovery_key` and `new_password`; `POST /api/v1/me/recovery-key` takes `current_password` and returns a new key. All of these fields are additive: older clients ignore them. Goals also carry a `tag_id` (their flag, or `null`), `GET /api/v1/today` lists the flags under `tags` (`id`, `name`, `color`, `hidden`), and goal create and update accept `tag_id` (`0` clears it; setting a hidden flag shows it again). `POST /api/v1/tags` creates a flag from `name` and an optional `color` (an existing flag with the same name is returned instead), `PATCH /api/v1/tags/{id}` changes any of `name`, `color` and `hidden`, and `DELETE /api/v1/tags/{id}` removes it, leaving its goals unflagged. Write bodies must be `application/json`. `POST` creates accept an `Idempotency-Key` header so retries do not duplicate items. Notes carry a `version`; a stale `PUT /api/v1/docs/{id}` returns `409` with the current note. `POST /api/v1/images` uploads an image (multipart field `file`) and returns its `id`, size, `url` and `thumb_url`; `GET /api/v1/images/{id}` returns it, or its thumbnail with `?size=thumb`. Sticky notes list theirs under `images` and accept `image_ids`; docs carry them as `image` blocks. Clients that can edit notes with images send `X-Goaler-Features: images`; without it, saving a doc that has images is refused with `422 client_outdated`, so older apps can't delete them by accident. Errors look like `{"error":"code","message":"..."}`; see the comment at the top of `internal/web/api.go` for the codes.
 
 ### Security & encryption
 
-Each account's content is encrypted at rest with its own key: goal titles, sticky notes, folder names, notes, calendar events (title, date and time) and email (XChaCha20-Poly1305, bound to owner, table, column and row). The key is stored only wrapped under the password (Argon2id + HKDF), the recovery key, and each live session token, none of which is written to disk. A copied database or backup holds ciphertext for content. Timestamps, points, colors and folder structure stay readable so the server can sort and total them.
+Each account's content is encrypted at rest with its own key: goal titles, sticky notes, folder names, notes, images, calendar events (title, date and time) and email (XChaCha20-Poly1305, bound to owner, table, column and row). The key is stored only wrapped under the password (Argon2id + HKDF), the recovery key, and each live session token, none of which is written to disk. A copied database or backup holds ciphertext for content. Timestamps, points, colors and folder structure stay readable so the server can sort and total them.
 
 This is not end-to-end encryption: a compromised running server can read data for signed-in users. [SECURITY.md](SECURITY.md) has the key hierarchy, threat model, data classification and key lifecycle.
 
@@ -164,6 +167,7 @@ Upgrading from a pre-encryption version signs everyone out once. On first start 
 - Not end-to-end encrypted; see [SECURITY.md](SECURITY.md) for what is and is not protected.
 - The desktop and Android apps save note drafts offline, but goals and sticky notes still need a connection to change.
 - The desktop client has no drag and drop in the notes tree (use right-click, Move to) and no spell checking.
+- Images: `.md` export links to them but does not include the files. The desktop client adds them only through the file picker (no paste or drop) and shows them only while online. Animated GIFs play on the web only.
 - The calendar is web only for now (not in `/api/v1`, the Android or desktop apps, or MCP). Editing or deleting a repeating event changes the whole series; there are no per-occurrence exceptions, reminders or calendar import/export.
 
 ## License

@@ -51,6 +51,9 @@ enum class Attr { B, I, U, S, Code, Spoiler }
 
 val LIST_TYPES = setOf("bullet", "number")
 
+/** Blocks without text: the cursor skips them. */
+val ATOMIC_TYPES = setOf("hr", "image")
+
 /**
  * Zero-width space kept at index 0 of every field. Soft keyboards report
  * nothing for backspace in an empty field or at its start; deleting this
@@ -60,7 +63,14 @@ const val SENT = "​"
 
 private var nextKey = 0L
 
-class EBlock(type: String, indent: Int, text: String, styles: List<Style>) {
+class EBlock(
+    type: String,
+    indent: Int,
+    text: String,
+    styles: List<Style>,
+    /** The wire block of an image, kept as it is. */
+    val image: Block? = null,
+) {
     val key = nextKey++
     var type by mutableStateOf(type)
     var indent by mutableIntStateOf(indent)
@@ -68,6 +78,7 @@ class EBlock(type: String, indent: Int, text: String, styles: List<Style>) {
     /** One entry per UTF-16 unit of [text]. */
     var styles by mutableStateOf(styles)
     val focus = FocusRequester()
+    val atomic: Boolean get() = type in ATOMIC_TYPES
     val text: String get() = value.text.removePrefix(SENT)
 
     /** Cursor/selection in text coordinates (without the sentinel). */
@@ -91,15 +102,30 @@ class Editor {
     var focusTarget by mutableStateOf<Pair<Long, Int>?>(null)
     /** Formatting for the next typed characters (set by the toolbar with no selection). */
     var typing by mutableStateOf<Style?>(null)
+    /** Key of the image marked by a tap or a backspace after it; another backspace removes it. */
+    var selected by mutableStateOf<Long?>(null)
 
     fun load(title: String, src: List<Block>) {
         this.title = title
         blocks.clear()
-        for (b in src) blocks += EBlock(b.type, b.indent, if (b.type == "hr") "" else b.text, stylesFromSpans(b.text, b.spans, b.type))
-        if (blocks.isEmpty() || blocks.last().type == "hr") blocks += EBlock("p", 0, "", emptyList())
+        for (b in src) blocks += when (b.type) {
+            "hr" -> EBlock("hr", 0, "", emptyList())
+            "image" -> EBlock("image", 0, "", emptyList(), b)
+            else -> EBlock(b.type, b.indent, b.text, stylesFromSpans(b.text, b.spans, b.type))
+        }
+        endWithText()
         focused = null
+        selected = null
         typing = null
     }
+
+    /** There is always a line to type on after a rule or image. */
+    private fun endWithText() {
+        if (blocks.isEmpty() || blocks.last().atomic) blocks += EBlock("p", 0, "", emptyList())
+    }
+
+    /** The first block that can take the cursor. */
+    fun firstText(): EBlock? = blocks.firstOrNull { !it.atomic }
 
     fun editTitle(t: String) {
         if (t == title) return
@@ -108,13 +134,14 @@ class Editor {
     }
 
     fun snapshot(): List<Block> = blocks.map { b ->
-        if (b.type == "hr") Block(type = "hr") else Block(b.type, b.text, if (b.type in LIST_TYPES) b.indent else 0, spansFromStyles(b.styles))
+        if (b.type == "hr") Block(type = "hr") else b.image ?: Block(b.type, b.text, if (b.type in LIST_TYPES) b.indent else 0, spansFromStyles(b.styles))
     }
 
     private fun index(b: EBlock) = blocks.indexOfFirst { it.key == b.key }
 
     private fun changed() {
         clampIndents()
+        selected = null
         rev++
     }
 
@@ -148,7 +175,10 @@ class Editor {
         val old = b.text
         val new = fixed.text.substring(1)
         if (old == new) {
-            if (fixed.selection != b.value.selection) typing = null
+            if (fixed.selection != b.value.selection) {
+                typing = null
+                selected = null
+            }
             b.value = fixed
             return
         }
@@ -258,7 +288,7 @@ class Editor {
         }
         if (b.type.startsWith("h") && firstText.isEmpty() && parts.size > 1) b.type = "p"
         focusTarget = focusKey to rest.coerceAtLeast(0)
-        if (blocks.last().type == "hr") blocks += EBlock("p", 0, "", emptyList())
+        endWithText()
         typing = null
         changed()
     }
@@ -278,7 +308,11 @@ class Editor {
                 val i = index(b)
                 if (i <= 0) return
                 val prev = blocks[i - 1]
-                if (prev.type == "hr") {
+                if (prev.type == "image" && selected != prev.key) {
+                    selected = prev.key
+                    return
+                }
+                if (prev.atomic) {
                     blocks.removeAt(i - 1)
                 } else {
                     val at = prev.text.length
@@ -289,6 +323,43 @@ class Editor {
             }
         }
         typing = null
+        changed()
+    }
+
+    // ---- images ----
+
+    /** The cursor as a block key and offset, for [insertImage] later. */
+    fun cursor(): Pair<Long, Int>? = focused?.let { it.key to it.sel.max }
+
+    /** Puts an image at [at] (the end of the note if that is gone), on its own between paragraphs. */
+    fun insertImage(at: Pair<Long, Int>?, image: Block) {
+        val nb = EBlock("image", 0, "", emptyList(), image)
+        val b = at?.let { blocks.firstOrNull { x -> x.key == at.first && !x.atomic } } ?: blocks.last()
+        val o = if (b.key == at?.first) at.second.coerceIn(0, b.text.length) else b.text.length
+        val i = index(b)
+        val after = if (o == 0) {
+            blocks.add(i, nb)
+            b
+        } else {
+            val type = when {
+                b.type in LIST_TYPES || b.type == "quote" -> b.type
+                b.type == "code" && o < b.text.length -> "code"
+                else -> "p"
+            }
+            val tail = EBlock(type, if (type in LIST_TYPES) b.indent else 0, b.text.substring(o), b.styles.subList(o, b.styles.size).toList())
+            b.set(b.text.substring(0, o), b.styles.subList(0, o).toList(), o)
+            blocks.add(i + 1, nb)
+            blocks.add(i + 2, tail)
+            tail
+        }
+        focusTarget = after.key to 0
+        typing = null
+        changed()
+    }
+
+    fun removeImage(b: EBlock) {
+        if (b.type != "image" || !blocks.remove(b)) return
+        endWithText()
         changed()
     }
 

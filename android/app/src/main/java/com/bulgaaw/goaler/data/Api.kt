@@ -11,8 +11,10 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.UUID
@@ -48,33 +50,47 @@ class Api(private val baseUrl: () -> String, private val token: () -> String?) {
         .callTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    /** Photos on a slow connection need longer than JSON does. */
+    private val uploadClient = client.newBuilder()
+        .readTimeout(60, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .callTimeout(3, TimeUnit.MINUTES)
+        .build()
+
     private val jsonType = "application/json; charset=utf-8".toMediaType()
 
     private suspend fun call(method: String, path: String, body: JsonElement? = null, key: String? = null): String =
+        send(client, method, path, body?.let { json.encodeToString(JsonElement.serializer(), it).toRequestBody(jsonType) }, key)
+            .decodeToString()
+
+    private suspend fun send(client: OkHttpClient, method: String, path: String, body: RequestBody?, key: String? = null): ByteArray =
         withContext(Dispatchers.IO) {
             val rb = Request.Builder().url(baseUrl().trimEnd('/') + "/api/v1" + path)
             val used = token()
             used?.let { rb.header("Authorization", "Bearer $it") }
             key?.let { rb.header("Idempotency-Key", it) }
-            val reqBody = body?.let { json.encodeToString(JsonElement.serializer(), it).toRequestBody(jsonType) }
-            rb.method(method, reqBody ?: if (method == "GET" || method == "DELETE") null else ByteArray(0).toRequestBody(null))
+            rb.header("X-Goaler-Features", "images")
+            rb.method(method, body ?: if (method == "GET" || method == "DELETE") null else ByteArray(0).toRequestBody(null))
             client.newCall(rb.build()).execute().use { res ->
-                val text = res.body.string()
+                val bytes = res.body.bytes()
                 if (!res.isSuccessful) {
+                    val text = bytes.decodeToString()
                     val err = runCatching { json.decodeFromString<ApiErrorBody>(text) }.getOrNull()
                     throw ApiException(res.code, err?.error ?: "", err?.message?.ifBlank { null } ?: "Something went wrong.", text, used)
                 }
-                text
+                bytes
             }
         }
 
     /** Retries a create with the same Idempotency-Key, so a lost response can't duplicate it. */
-    private suspend fun create(path: String, body: JsonElement): String {
+    private suspend fun create(path: String, body: JsonElement): String = retrying { call("POST", path, body, it) }
+
+    private suspend fun <T> retrying(send: suspend (key: String) -> T): T {
         val key = UUID.randomUUID().toString()
         var attempt = 0
         while (true) {
             try {
-                return call("POST", path, body, key)
+                return send(key)
             } catch (e: IOException) {
                 if (e is ApiException || ++attempt >= 3) throw e
                 delay(600L * attempt)
@@ -130,23 +146,53 @@ class Api(private val baseUrl: () -> String, private val token: () -> String?) {
 
     // ---- goals & sticky notes ----
     suspend fun today(): Today = call("GET", "/today").parse()
-    suspend fun createGoal(title: String, kind: String, points: Int): Goal =
-        create("/goals", obj("title" to title, "kind" to kind, "points" to points)).parse()
-    suspend fun updateGoal(id: Long, title: String, kind: String, points: Int): GoalResult =
-        call("PUT", "/goals/$id", obj("title" to title, "kind" to kind, "points" to points)).parse()
+    suspend fun createGoal(title: String, kind: String, points: Int, tagId: Long?): Goal {
+        val pairs = mutableListOf<Pair<String, Any?>>("title" to title, "kind" to kind, "points" to points)
+        if (tagId != null) pairs += "tag_id" to tagId
+        return create("/goals", obj(*pairs.toTypedArray())).parse()
+    }
+    /** [tagId] null clears the goal's flag. */
+    suspend fun updateGoal(id: Long, title: String, kind: String, points: Int, tagId: Long?): GoalResult =
+        call("PUT", "/goals/$id", obj("title" to title, "kind" to kind, "points" to points, "tag_id" to (tagId ?: 0L))).parse()
+
+    /** Returns the existing flag when one already has this name. */
+    suspend fun createTag(name: String): Tag = create("/tags", obj("name" to name)).parse()
+    suspend fun updateTag(id: Long, name: String? = null, color: String? = null, hidden: Boolean? = null): Tag {
+        val pairs = buildList {
+            name?.let { add("name" to it) }
+            color?.let { add("color" to it) }
+            hidden?.let { add("hidden" to it) }
+        }
+        return call("PATCH", "/tags/$id", obj(*pairs.toTypedArray())).parse()
+    }
+    suspend fun deleteTag(id: Long) { call("DELETE", "/tags/$id") }
     suspend fun deleteGoal(id: Long): PointsOnly = call("DELETE", "/goals/$id").parse()
     /** complete/undo are idempotent per period on the server for once/daily/weekly goals. */
     suspend fun completeGoal(id: Long): GoalResult = call("POST", "/goals/$id/complete").parse()
     suspend fun undoGoal(id: Long): GoalResult = call("POST", "/goals/$id/undo").parse()
 
-    suspend fun createNote(title: String, body: String, color: String, pinned: Boolean): Note =
-        create("/notes", obj("title" to title, "body" to body, "color" to color, "pinned" to pinned)).parse()
+    suspend fun createNote(title: String, body: String, color: String, pinned: Boolean, imageIds: List<String>): Note =
+        create("/notes", obj("title" to title, "body" to body, "color" to color, "pinned" to pinned, "image_ids" to json.encodeToJsonElement(imageIds))).parse()
     /** Returns null when the emptied note was deleted. */
-    suspend fun updateNote(id: Long, title: String, body: String, color: String, pinned: Boolean): Note? {
-        val text = call("PUT", "/notes/$id", obj("title" to title, "body" to body, "color" to color, "pinned" to pinned))
+    suspend fun updateNote(id: Long, title: String, body: String, color: String, pinned: Boolean, imageIds: List<String>): Note? {
+        val text = call(
+            "PUT", "/notes/$id",
+            obj("title" to title, "body" to body, "color" to color, "pinned" to pinned, "image_ids" to json.encodeToJsonElement(imageIds)),
+        )
         return if (text.isBlank()) null else text.parse()
     }
     suspend fun deleteNote(id: Long) { call("DELETE", "/notes/$id") }
+
+    // ---- images ----
+    /** Stores an image file. It belongs to nothing until a note is saved with its id. */
+    suspend fun uploadImage(data: ByteArray): NoteImage {
+        val body = MultipartBody.Builder().setType(MultipartBody.FORM)
+            .addFormDataPart("file", "image", data.toRequestBody("application/octet-stream".toMediaType()))
+            .build()
+        return retrying { send(uploadClient, "POST", "/images", body, it) }.decodeToString().parse()
+    }
+    suspend fun image(id: String, thumb: Boolean): ByteArray =
+        send(client, "GET", "/images/$id" + if (thumb) "?size=thumb" else "", null)
 
     // ---- docs & folders ----
     suspend fun docs(): DocTree = call("GET", "/docs").parse()

@@ -87,6 +87,9 @@ func Snippet(blocks []api.Block) string {
 			parts = append(parts, s)
 		}
 	}
+	if len(parts) == 0 && slices.ContainsFunc(blocks, func(b api.Block) bool { return b.Type == "image" }) {
+		return "[Image]"
+	}
 	r := []rune(strings.Join(parts, " "))
 	if len(r) > 140 {
 		r = r[:140]
@@ -104,6 +107,58 @@ func (a *App) CreateDoc(folder *int64, title string, blocks []api.Block, done fu
 		}
 		a.StoreDoc(d)
 		done(&d)
+	})
+}
+
+// AppendImage adds an image to the end of a note that isn't open (it was
+// closed while the image uploaded).
+func (a *App) AppendImage(id int64, img api.Image) {
+	lock, drafts := a.DocLock(id), a.Drafts()
+	block := api.Block{Type: "image", ImageID: img.ID, Width: img.Width, Height: img.Height}
+	Async(a, func() (*api.Doc, error) {
+		lock.Lock()
+		defer lock.Unlock()
+		var draft Draft
+		if drafts.Read(draftName(id), &draft) {
+			// Edits not sent yet: the image goes along with them.
+			draft.Blocks = append(draft.Blocks, block)
+			return nil, drafts.Write(draftName(id), draft)
+		}
+		d, err := a.API.Doc(id)
+		if err != nil {
+			return nil, err
+		}
+		d, err = a.API.SaveDoc(id, d.Title, append(d.Blocks, block), d.Version)
+		return &d, err
+	}, func(d *api.Doc, err error) {
+		if err != nil {
+			a.Fail(err, false)
+			return
+		}
+		if d != nil {
+			a.StoreDoc(*d)
+		}
+	})
+}
+
+// UploadImage sends an image file; done gets nil when it failed.
+func (a *App) UploadImage(data []byte, done func(*api.Image)) {
+	if len(data) > api.MaxImageUpload {
+		a.Say("Images can be up to 10 MB.")
+		done(nil)
+		return
+	}
+	a.bg.Add(1)
+	Async(a, func() (api.Image, error) {
+		defer a.bg.Done()
+		return a.API.UploadImage(data)
+	}, func(i api.Image, err error) {
+		if err != nil {
+			a.Fail(err, false)
+			done(nil)
+			return
+		}
+		done(&i)
 	})
 }
 

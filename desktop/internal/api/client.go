@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 )
@@ -73,17 +75,34 @@ type Client struct {
 }
 
 func New(base, token func() string) *Client {
-	return &Client{Base: base, Token: token, http: &http.Client{Timeout: 30 * time.Second}}
+	return &Client{Base: base, Token: token, http: &http.Client{}} // every call has its own deadline
+}
+
+const (
+	callTimeout   = 30 * time.Second
+	uploadTimeout = 3 * time.Minute
+)
+
+// rawBody is a request body that is not JSON.
+type rawBody struct {
+	contentType string
+	data        []byte
 }
 
 func (c *Client) do(ctx context.Context, method, path string, body any, idemKey string, out any) error {
 	var rd io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
+	contentType := "application/json"
+	switch b := body.(type) {
+	case nil:
+	case rawBody:
+		contentType = b.contentType
+		rd = bytes.NewReader(b.data)
+	default:
+		data, err := json.Marshal(body)
 		if err != nil {
 			return err
 		}
-		rd = bytes.NewReader(b)
+		rd = bytes.NewReader(data)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(c.Base(), "/")+"/api/v1"+path, rd)
 	if err != nil {
@@ -97,12 +116,13 @@ func (c *Client) do(ctx context.Context, method, path string, body any, idemKey 
 		req.Header.Set("Authorization", "Bearer "+used)
 	}
 	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Content-Type", contentType)
 	}
 	if idemKey != "" {
 		req.Header.Set("Idempotency-Key", idemKey)
 	}
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Goaler-Features", "images")
 	res, err := c.http.Do(req)
 	if err != nil {
 		return err
@@ -145,7 +165,7 @@ func (c *Client) do(ctx context.Context, method, path string, body any, idemKey 
 }
 
 func (c *Client) call(method, path string, body, out any) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
 	defer cancel()
 	return c.do(ctx, method, path, body, "", out)
 }
@@ -153,11 +173,15 @@ func (c *Client) call(method, path string, body, out any) error {
 // create retries a POST with one Idempotency-Key, so a lost response can't
 // create a duplicate.
 func (c *Client) create(path string, body, out any) error {
+	return c.createWithin(callTimeout, path, body, out)
+}
+
+func (c *Client) createWithin(timeout time.Duration, path string, body, out any) error {
 	var raw [16]byte
 	_, _ = rand.Read(raw[:])
 	key := hex.EncodeToString(raw[:])
 	for attempt := 1; ; attempt++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		err := c.do(ctx, http.MethodPost, path, body, key, out)
 		cancel()
 		if err == nil || !IsOffline(err) || attempt >= 3 {
@@ -285,15 +309,22 @@ func (c *Client) UndoGoal(id int64) (GoalResult, error) {
 	return v, c.call(http.MethodPost, fmt.Sprintf("/goals/%d/undo", id), nil, &v)
 }
 
-func (c *Client) CreateNote(title, body, color string, pinned bool) (Note, error) {
+func (c *Client) CreateNote(title, body, color string, pinned bool, imageIDs []string) (Note, error) {
 	var v Note
-	return v, c.create("/notes", map[string]any{"title": title, "body": body, "color": color, "pinned": pinned}, &v)
+	return v, c.create("/notes", map[string]any{"title": title, "body": body, "color": color, "pinned": pinned, "image_ids": orEmpty(imageIDs)}, &v)
+}
+
+func orEmpty(ids []string) []string {
+	if ids == nil {
+		return []string{}
+	}
+	return ids
 }
 
 // UpdateNote returns nil when the emptied note was deleted.
-func (c *Client) UpdateNote(id int64, title, body, color string, pinned bool) (*Note, error) {
+func (c *Client) UpdateNote(id int64, title, body, color string, pinned bool, imageIDs []string) (*Note, error) {
 	var raw []byte
-	if err := c.call(http.MethodPut, fmt.Sprintf("/notes/%d", id), map[string]any{"title": title, "body": body, "color": color, "pinned": pinned}, &raw); err != nil {
+	if err := c.call(http.MethodPut, fmt.Sprintf("/notes/%d", id), map[string]any{"title": title, "body": body, "color": color, "pinned": pinned, "image_ids": orEmpty(imageIDs)}, &raw); err != nil {
 		return nil, err
 	}
 	if len(bytes.TrimSpace(raw)) == 0 {
@@ -308,6 +339,37 @@ func (c *Client) UpdateNote(id int64, title, body, color string, pinned bool) (*
 
 func (c *Client) DeleteNote(id int64) error {
 	return c.call(http.MethodDelete, fmt.Sprintf("/notes/%d", id), nil, nil)
+}
+
+// ---- images ----
+
+// UploadImage stores an image file. It belongs to nothing until a note is
+// saved with its id.
+func (c *Client) UploadImage(data []byte) (Image, error) {
+	var v Image
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	part, err := w.CreateFormFile("file", "image")
+	if err != nil {
+		return v, err
+	}
+	if _, err := part.Write(data); err != nil {
+		return v, err
+	}
+	if err := w.Close(); err != nil {
+		return v, err
+	}
+	return v, c.createWithin(uploadTimeout, "/images", rawBody{w.FormDataContentType(), buf.Bytes()}, &v)
+}
+
+// Image downloads an image file, or its thumbnail.
+func (c *Client) Image(id string, thumb bool) ([]byte, error) {
+	path := "/images/" + url.PathEscape(id)
+	if thumb {
+		path += "?size=thumb"
+	}
+	var data []byte
+	return data, c.call(http.MethodGet, path, nil, &data)
 }
 
 // ---- docs & folders ----

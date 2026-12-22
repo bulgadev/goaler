@@ -10,6 +10,9 @@ import (
 	"golang.org/x/net/html/atom"
 )
 
+// mdAltEscaper keeps an image description from ending its Markdown early.
+var mdAltEscaper = strings.NewReplacer(`\`, `\\`, "[", `\[`, "]", `\]`)
+
 var multiBlankRe = regexp.MustCompile(`\n{3,}`)
 
 // HTMLToMarkdown converts a doc's title and sanitized HTML content into clean Markdown.
@@ -96,6 +99,18 @@ func renderMD(b *strings.Builder, n *html.Node, ctx mdCtx) {
 				ensureBlankLine(b)
 				b.WriteString(inner)
 				b.WriteString("\n\n")
+			}
+
+		case atom.Figure:
+			if inner := strings.TrimSpace(renderChildrenMD(n, ctx)); inner != "" {
+				ensureBlankLine(b)
+				b.WriteString(inner)
+				b.WriteString("\n\n")
+			}
+
+		case atom.Img:
+			if id, alt, _, _ := htmlImage(n); id != "" {
+				b.WriteString("![" + mdAltEscaper.Replace(alt) + "](" + imagePath + id + ")")
 			}
 
 		case atom.Br:
@@ -297,7 +312,7 @@ func hasBlockChild(n *html.Node) bool {
 	for c := n.FirstChild; c != nil; c = c.NextSibling {
 		if c.Type == html.ElementNode {
 			switch c.DataAtom {
-			case atom.P, atom.Div, atom.H1, atom.H2, atom.H3, atom.Ul, atom.Ol, atom.Blockquote, atom.Pre, atom.Hr:
+			case atom.P, atom.Div, atom.H1, atom.H2, atom.H3, atom.Ul, atom.Ol, atom.Blockquote, atom.Pre, atom.Hr, atom.Figure:
 				return true
 			}
 		}

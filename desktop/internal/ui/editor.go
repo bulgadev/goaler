@@ -86,6 +86,7 @@ type bbox struct {
 	top    int // painted extent (code backgrounds, quote bars)
 	bottom int
 	marker string
+	img    image.Point // painted size of an image
 }
 
 func newBodyEditor(u *UI, d *doc.Doc) *bodyEditor {
@@ -116,6 +117,8 @@ func blockLook(t string) (ps paraStyle, top, bottom float32) {
 		return ps, 12, 12
 	case doc.HR:
 		return ps, 18, 18
+	case doc.Image:
+		return ps, 12, 12
 	}
 	return ps, 0, 8
 }
@@ -208,9 +211,13 @@ func (e *bodyEditor) layoutBlocks(gtx C, width int) {
 		bx.top = y
 		y += padT
 		bx.x, bx.y = x, y
-		if b.Type == doc.HR {
+		switch b.Type {
+		case doc.HR:
 			y += max(1, gtx.Dp(1))
-		} else {
+		case doc.Image:
+			bx.img = imageSize(gtx, b.Image, width)
+			y += bx.img.Y
+		default:
 			tw := width - x
 			if b.Type == doc.Code {
 				tw -= gtx.Dp(14)
@@ -247,7 +254,7 @@ func (e *bodyEditor) caretRect(p doc.Pos) (x, top, bottom float32) {
 	return float32(bx.x) + cx, float32(bx.y) + ct, float32(bx.y) + cb
 }
 
-// hit maps a body point to a caret position (never on a rule).
+// hit maps a body point to a caret position (never on a rule or image).
 func (e *bodyEditor) hit(pt f32.Point) doc.Pos {
 	if len(e.boxes) == 0 {
 		return doc.Pos{}
@@ -264,7 +271,7 @@ func (e *bodyEditor) hit(pt f32.Point) doc.Pos {
 		}
 	}
 	if e.boxes[idx].p == nil {
-		// A rule: the nearest text block.
+		// A rule or image: the nearest text block.
 		for d := 1; d < len(e.boxes); d++ {
 			if i := idx + d; i < len(e.boxes) && e.boxes[i].p != nil {
 				return doc.Pos{B: i}
@@ -287,6 +294,14 @@ func (e *bodyEditor) vertical(dir int, extend bool) {
 		e.wantX, e.haveX = cx, true
 	}
 	bx := e.boxes[c.B]
+	if bx.p == nil { // an image is selected
+		if dir < 0 {
+			e.d.Left(false)
+		} else {
+			e.d.Right(false)
+		}
+		return
+	}
 	li := bx.p.lineOf(c.O)
 	target := li + dir
 	bi := c.B
@@ -600,7 +615,9 @@ func (e *bodyEditor) pointer(gtx C) {
 			if pe.Buttons.Contain(pointer.ButtonSecondary) {
 				p := e.hit(pe.Position)
 				s, en := d.Sel()
-				if !d.HasSel() || p.Less(s) || en.Less(p) {
+				if i := e.imageAt(pe.Position); i >= 0 {
+					d.SelectAtomic(i)
+				} else if !d.HasSel() || p.Less(s) || en.Less(p) {
 					d.SetCaret(p, false)
 				}
 				gtx.Execute(key.FocusCmd{Tag: e})
@@ -617,6 +634,15 @@ func (e *bodyEditor) pointer(gtx C) {
 					openURL(href)
 					continue
 				}
+			}
+			if i := e.imageAt(pe.Position); i >= 0 {
+				// A click selects an image, a click on a selected one opens it.
+				if d.SelectedImage() == i {
+					e.u.openImage(d.Blocks[i].Image.ID)
+				}
+				d.SelectAtomic(i)
+				e.clicks, e.haveX = 0, false
+				continue
 			}
 			dv := pe.Position.Sub(e.lastPos)
 			if gtx.Now.Sub(e.lastDown) < 400*time.Millisecond && dv.X*dv.X+dv.Y*dv.Y < float32(gtx.Dp(5)*gtx.Dp(5)) {
@@ -694,6 +720,17 @@ func (e *bodyEditor) dragTo(pt f32.Point) {
 	e.reveal = false
 }
 
+// imageAt is the index of the image block painted at pt, or -1.
+func (e *bodyEditor) imageAt(pt f32.Point) int {
+	p := pt.Round()
+	for i, bx := range e.boxes {
+		if bx.b.Type == doc.Image && p.In(image.Rectangle{Max: bx.img}.Add(image.Pt(bx.x, bx.y))) {
+			return i
+		}
+	}
+	return -1
+}
+
 func (e *bodyEditor) linkAt(p doc.Pos) string {
 	b := e.d.Blocks[p.B]
 	if b.Type == doc.Code || b.Len() == 0 {
@@ -730,7 +767,9 @@ func (e *bodyEditor) contextMenu(gtx C) {
 	items = append(items, MenuItem{Label: "Paste", Act: func() {
 		e.later(func(gtx C) { gtx.Execute(clipboard.ReadCmd{Tag: e}) })
 	}})
-	if href := d.LinkAtCaret(); href != "" {
+	if i := d.SelectedImage(); i >= 0 {
+		items = append(items, MenuItem{Label: "Open", Act: func() { e.u.openImage(d.Blocks[i].Image.ID) }})
+	} else if href := d.LinkAtCaret(); href != "" {
 		items = append(items,
 			MenuItem{Label: "Open link", Act: func() { openURL(href) }},
 			MenuItem{Label: "Edit link", Act: func() { e.openLink() }},
@@ -820,6 +859,14 @@ func (e *bodyEditor) Layout(gtx C, minH int, placeholder string) D {
 				fill(gtx, image.Rect(0, bx.top-gtx.Dp(6), width, bx.bottom+gtx.Dp(6)), selCol)
 			}
 			fill(gtx, image.Rect(0, y, width, y+max(1, gtx.Dp(1))), cLine)
+			continue
+		}
+		if b.Type == doc.Image {
+			r := image.Rectangle{Max: bx.img}.Add(image.Pt(bx.x, bx.y))
+			e.u.images.draw(gtx, r, gtx.Dp(4), b.Image.ID, false)
+			if d.HasSel() && i >= s.B && i <= en.B && !(i == en.B && en.O == 0 && i != s.B) {
+				border(gtx, r.Inset(-gtx.Dp(4)), gtx.Dp(6), gtx.Dp(2), cAccent)
+			}
 			continue
 		}
 		if bx.marker != "" {
@@ -938,7 +985,7 @@ type linkDialog struct {
 func (e *bodyEditor) openLink() {
 	d := e.d
 	b := d.Blocks[d.Caret.B]
-	if b.Type == doc.Code || b.Type == doc.HR {
+	if b.Type == doc.Code || b.Atomic() {
 		return
 	}
 	cur := d.LinkAtCaret()

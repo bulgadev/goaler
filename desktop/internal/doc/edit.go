@@ -1,6 +1,7 @@
 package doc
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 
@@ -157,6 +158,13 @@ func WordAt(text []rune, o int) (int, int) {
 func (d *Doc) Left(extend bool) {
 	if d.HasSel() && !extend {
 		s, _ := d.Sel()
+		if d.Blocks[s.B].Atomic() {
+			if i := d.prevText(s.B); i >= 0 {
+				s = Pos{i, d.Blocks[i].Len()}
+			} else {
+				s = Pos{d.nextText(s.B), 0} // the last block always holds text
+			}
+		}
 		d.SetCaret(s, false)
 		return
 	}
@@ -172,6 +180,9 @@ func (d *Doc) Left(extend bool) {
 func (d *Doc) Right(extend bool) {
 	if d.HasSel() && !extend {
 		_, e := d.Sel()
+		if d.Blocks[e.B].Atomic() {
+			e = Pos{d.nextText(e.B), 0}
+		}
 		d.SetCaret(e, false)
 		return
 	}
@@ -206,7 +217,7 @@ func (d *Doc) WordRight(extend bool) {
 
 func (d *Doc) DocStart(extend bool) {
 	p := Pos{}
-	if d.Blocks[0].Type == HR {
+	if d.Blocks[0].Atomic() {
 		p = Pos{max(d.nextText(0), 0), 0}
 	}
 	d.SetCaret(p, extend)
@@ -243,8 +254,9 @@ func (d *Doc) deleteRange(s, e Pos) {
 		sb.touch()
 	} else {
 		typ, ind := sb.Type, sb.Indent
-		if typ == HR {
-			typ, ind = eb.Type, eb.Indent
+		var img *ImageRef
+		if sb.Atomic() {
+			typ, ind, img = eb.Type, eb.Indent, eb.Image
 		}
 		text := append(append([]rune{}, sb.Text[:s.O]...), eb.Text[e.O:]...)
 		styles := append(append([]Style{}, sb.Styles[:s.O]...), eb.Styles[e.O:]...)
@@ -252,6 +264,7 @@ func (d *Doc) deleteRange(s, e Pos) {
 			styles = make([]Style, len(text))
 		}
 		nb := newBlock(typ, ind, text, styles)
+		nb.Image = img
 		blocks := append([]*Block{}, d.Blocks[:s.B]...)
 		blocks = append(blocks, nb)
 		d.Blocks = append(blocks, d.Blocks[e.B+1:]...)
@@ -305,7 +318,7 @@ func continueType(t string) string {
 func (d *Doc) insertPlain(s string, style Style) {
 	c := d.Caret
 	b := d.Blocks[c.B]
-	if b.Type == HR {
+	if b.Atomic() {
 		nb := newBlock(P, 0, nil, nil)
 		d.Blocks = append(d.Blocks[:c.B+1], append([]*Block{nb}, d.Blocks[c.B+1:]...)...)
 		c = Pos{c.B + 1, 0}
@@ -447,7 +460,7 @@ func (d *Doc) SoftBreak() {
 	d.deleteSel()
 	c := d.Caret
 	b := d.Blocks[c.B]
-	if b.Type == HR {
+	if b.Atomic() {
 		d.changed()
 		return
 	}
@@ -493,7 +506,7 @@ func (d *Doc) Enter() {
 	case b.Type == P && string(b.Text[:c.O]) == "---" && c.O == b.Len():
 		b.Type, b.Text, b.Styles = HR, nil, nil
 		b.touch()
-		if c.B+1 < len(d.Blocks) && d.Blocks[c.B+1].Type != HR {
+		if c.B+1 < len(d.Blocks) && !d.Blocks[c.B+1].Atomic() {
 			d.Anchor, d.Caret = Pos{c.B + 1, 0}, Pos{c.B + 1, 0}
 			return
 		}
@@ -555,7 +568,7 @@ func (d *Doc) Backspace() {
 	case c.B > 0:
 		d.begin("block")
 		prev := d.Blocks[c.B-1]
-		if prev.Type == HR {
+		if prev.Atomic() {
 			d.Blocks = append(d.Blocks[:c.B-1], d.Blocks[c.B:]...)
 			d.Anchor, d.Caret = Pos{c.B - 1, 0}, Pos{c.B - 1, 0}
 		} else {
@@ -589,7 +602,7 @@ func (d *Doc) Delete() {
 		return
 	}
 	d.begin("block")
-	if d.Blocks[c.B+1].Type == HR {
+	if d.Blocks[c.B+1].Atomic() {
 		d.Blocks = append(d.Blocks[:c.B+1], d.Blocks[c.B+2:]...)
 	} else {
 		d.deleteRange(c, Pos{c.B + 1, 0})
@@ -630,7 +643,7 @@ func (d *Doc) eachSelected(f func(b *Block, s, e int)) {
 	s, e := d.Sel()
 	for i := s.B; i <= e.B; i++ {
 		b := d.Blocks[i]
-		if b.Type == HR || b.Type == Code {
+		if b.Atomic() || b.Type == Code {
 			continue
 		}
 		from, to := 0, b.Len()
@@ -678,7 +691,7 @@ func (d *Doc) AttrActive(a Attr) bool {
 // ToggleAttr turns a on or off for the selection, or for what is typed next.
 func (d *Doc) ToggleAttr(a Attr) {
 	if b := d.Blocks[d.Caret.B]; !d.HasSel() {
-		if b.Type == Code || b.Type == HR {
+		if b.Type == Code || b.Atomic() {
 			return
 		}
 		st := d.styleAtCaret()
@@ -707,7 +720,7 @@ func (d *Doc) SizeAtCaret() int {
 	}
 	s, _ := d.Sel()
 	b := d.Blocks[s.B]
-	if b.Len() == 0 || b.Type == Code || b.Type == HR {
+	if b.Len() == 0 || b.Type == Code || b.Atomic() {
 		return 0
 	}
 	return b.Styles[min(s.O, b.Len()-1)].Size
@@ -720,7 +733,7 @@ func (d *Doc) SetSize(px int) {
 		px = max(10, min(72, px))
 	}
 	if !d.HasSel() {
-		if b := d.Blocks[d.Caret.B]; b.Type == Code || b.Type == HR {
+		if b := d.Blocks[d.Caret.B]; b.Type == Code || b.Atomic() {
 			return
 		}
 		st := d.styleAtCaret()
@@ -744,7 +757,7 @@ func (d *Doc) SetSize(px int) {
 func (d *Doc) LinkAtCaret() string {
 	s, _ := d.Sel()
 	b := d.Blocks[s.B]
-	if b.Type == Code || b.Type == HR || b.Len() == 0 {
+	if b.Type == Code || b.Atomic() || b.Len() == 0 {
 		return ""
 	}
 	k := min(s.O, b.Len()-1)
@@ -760,7 +773,7 @@ func (d *Doc) SetLink(href string) {
 	if !d.HasSel() {
 		c := d.Caret
 		b := d.Blocks[c.B]
-		if b.Len() == 0 || b.Type == Code || b.Type == HR {
+		if b.Len() == 0 || b.Type == Code || b.Atomic() {
 			return
 		}
 		cur := d.LinkAtCaret()
@@ -803,7 +816,7 @@ func (d *Doc) BlockType() string {
 	t := ""
 	for i := s.B; i <= e.B; i++ {
 		bt := d.Blocks[i].Type
-		if bt == HR {
+		if d.Blocks[i].Atomic() {
 			continue
 		}
 		if t == "" {
@@ -825,7 +838,7 @@ func (d *Doc) ToggleType(t string) {
 	d.begin("block")
 	for i := s.B; i <= e.B; i++ {
 		b := d.Blocks[i]
-		if b.Type == HR {
+		if b.Atomic() {
 			continue
 		}
 		if next == Code {
@@ -917,8 +930,14 @@ func (d *Doc) SelectedText() string {
 		if i > s.B {
 			sb.WriteByte('\n')
 		}
-		if b.Type == HR {
+		switch b.Type {
+		case HR:
 			sb.WriteString("---")
+			continue
+		case Image:
+			if i < e.B || s.B == e.B {
+				sb.WriteString(b.imageText())
+			}
 			continue
 		}
 		sb.WriteString(string(b.Text[from:to]))
@@ -942,6 +961,9 @@ func (d *Doc) SelectedFragment() Fragment {
 		if i == e.B {
 			to = e.O
 		}
+		if b.Atomic() && i == e.B && i > s.B {
+			break // the selection ends before it
+		}
 		b.Text = b.Text[from:to:to]
 		b.Styles = b.Styles[from:to:to]
 		out = append(out, b)
@@ -954,11 +976,15 @@ func (d *Doc) PasteFragment(f Fragment) {
 	if len(f) == 0 {
 		return
 	}
+	if f[0].Image != nil && (len(f) == 1 || len(f) == 2 && !f[1].Atomic() && f[1].Len() == 0) {
+		d.InsertImage(*f[0].Image)
+		return
+	}
 	d.begin("paste")
 	d.deleteSel()
 	c := d.Caret
 	b := d.Blocks[c.B]
-	if b.Type == HR {
+	if b.Atomic() {
 		d.insertPlain("", Style{})
 		c = d.Caret
 		b = d.Blocks[c.B]
@@ -969,7 +995,7 @@ func (d *Doc) PasteFragment(f Fragment) {
 		}
 		return st
 	}
-	if len(f) == 1 && f[0].Type != HR {
+	if len(f) == 1 && !f[0].Atomic() {
 		fb := f[0]
 		b.Text, b.Styles = splice(b.Text, b.Styles, c.O, c.O, fb.Text, stylesFor(b.Type, fb.Styles))
 		b.touch()
@@ -981,24 +1007,28 @@ func (d *Doc) PasteFragment(f Fragment) {
 	tailText := append([]rune{}, b.Text[c.O:]...)
 	tailStyles := append([]Style{}, b.Styles[c.O:]...)
 	first := f[0]
-	if b.Len() == 0 && b.Type == P && first.Type != HR {
+	if b.Len() == 0 && b.Type == P && !first.Atomic() {
 		b.Type, b.Indent = first.Type, first.Indent
 	}
 	var add []*Block
-	if first.Type == HR {
+	if first.Atomic() {
 		b.Text, b.Styles = b.Text[:c.O:c.O], b.Styles[:c.O:c.O]
-		add = append(add, newBlock(HR, 0, nil, nil))
+		add = append(add, first.clone())
 	} else {
 		b.Text = append(append([]rune{}, b.Text[:c.O]...), first.Text...)
 		b.Styles = append(append([]Style{}, b.Styles[:c.O]...), stylesFor(b.Type, first.Styles)...)
 	}
 	b.touch()
 	for _, fb := range f[1:] {
+		if fb.Atomic() {
+			add = append(add, fb.clone())
+			continue
+		}
 		add = append(add, newBlock(fb.Type, fb.Indent, append([]rune{}, fb.Text...), stylesFor(fb.Type, append([]Style{}, fb.Styles...))))
 	}
 	last := add[len(add)-1]
 	caret := last.Len()
-	if last.Type == HR {
+	if last.Atomic() {
 		last = newBlock(P, 0, nil, nil)
 		add = append(add, last)
 		caret = 0
@@ -1010,6 +1040,53 @@ func (d *Doc) PasteFragment(f Fragment) {
 	p := Pos{at + len(add) - 1, caret}
 	d.Anchor, d.Caret = p, p
 	d.changed()
+}
+
+// InsertImage puts an image at the caret, on its own between paragraphs,
+// and the caret after it.
+func (d *Doc) InsertImage(ref ImageRef) {
+	d.begin("paste")
+	d.deleteSel()
+	c := d.Caret
+	b := d.Blocks[c.B]
+	img := newBlock(Image, 0, nil, nil)
+	img.Image = &ref
+	switch {
+	case b.Atomic():
+		d.Blocks = slices.Insert(d.Blocks, c.B+1, img, newBlock(P, 0, nil, nil))
+		c.B++
+	case c.O == 0:
+		d.Blocks = slices.Insert(d.Blocks, c.B, img)
+	default:
+		typ, indent := continueType(b.Type), 0
+		if IsList(typ) {
+			indent = b.Indent
+		}
+		if b.Type == Code && c.O < b.Len() {
+			typ = Code
+		}
+		tail := newBlock(typ, indent, append([]rune{}, b.Text[c.O:]...), append([]Style{}, b.Styles[c.O:]...))
+		b.Text, b.Styles = b.Text[:c.O:c.O], b.Styles[:c.O:c.O]
+		b.touch()
+		d.Blocks = slices.Insert(d.Blocks, c.B+1, img, tail)
+		c.B++
+	}
+	d.Anchor, d.Caret = Pos{c.B + 1, 0}, Pos{c.B + 1, 0}
+	d.Typing = nil
+	d.changed()
+}
+
+// SelectAtomic selects the rule or image at i, so that Backspace or a cut
+// removes just that.
+func (d *Doc) SelectAtomic(i int) { d.Select(Pos{i, 0}, Pos{i + 1, 0}) }
+
+// SelectedImage is the index of the image that is all of the selection, or -1.
+func (d *Doc) SelectedImage() int {
+	s, e := d.Sel()
+	if d.Blocks[s.B].Type == Image && e == (Pos{s.B + 1, 0}) {
+		return s.B
+	}
+	return -1
 }
 
 // ---- input method support: the body as one flat text, blocks joined by "\n" ----

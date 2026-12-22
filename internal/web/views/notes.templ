@@ -28,6 +28,9 @@ templ noteCard(n *store.Note) {
 		>
 			@icon("pin")
 		</button>
+		if len(n.Images) > 0 {
+			@noteImages(n.Images)
+		}
 		if n.Title != "" {
 			<h3>{ n.Title }</h3>
 		}
@@ -35,6 +38,45 @@ templ noteCard(n *store.Note) {
 			<p>{ n.Body }</p>
 		}
 	</article>
+}
+
+// noteImages is the strip on top of a card: up to maxCardImages thumbnails,
+// the last one counting those that don't fit.
+templ noteImages(images []*store.Image) {
+	<div class={ "note-imgs", "n" + itoa(min(len(images), maxCardImages)) }>
+		for i, img := range images[:min(len(images), maxCardImages)] {
+			<span>
+				<img src={ img.ThumbURL() } alt="" width={ itoa(img.ThumbW) } height={ itoa(img.ThumbH) } loading="lazy"/>
+				if i == maxCardImages-1 && len(images) > maxCardImages {
+					<b>{ "+" + itoa(len(images)-maxCardImages) }</b>
+				}
+			</span>
+		}
+	</div>
+}
+
+// sheetImage is an attached image in the popup. app.js clones the one in the
+// <template> for each upload.
+templ sheetImage(img *store.Image) {
+	<div class="sheet-img">
+		<button type="button" class="sheet-img-open" data-zoom-image aria-label="Open image">
+			if img != nil {
+				<img src={ img.ThumbURL() } data-full={ img.URL() } alt=""/>
+			} else {
+				<img alt=""/>
+			}
+		</button>
+		<button type="button" class="sheet-img-remove" data-remove-image aria-label="Remove image" title="Remove">
+			@icon("close")
+		</button>
+		<input
+			type="hidden"
+			if img != nil {
+				name="image_ids"
+				value={ img.ID }
+			}
+		/>
+	</div>
 }
 
 // NoteDialog is the create (n == nil) / edit popup, laid out like Keep's editor.
@@ -49,6 +91,16 @@ templ NoteDialog(n *store.Note) {
 		hx-target="#notes"
 		hx-swap="outerHTML"
 	>
+		<div class="sheet-imgs" data-max={ itoa(store.MaxNoteImages) }>
+			if n != nil {
+				for _, img := range n.Images {
+					@sheetImage(img)
+				}
+			}
+		</div>
+		<template class="sheet-img-tpl">
+			@sheetImage(nil)
+		</template>
 		<input
 			class="sheet-title"
 			name="title"
@@ -59,6 +111,7 @@ templ NoteDialog(n *store.Note) {
 			}
 		/>
 		<textarea name="body" placeholder="Note" rows="3" autofocus>{ noteBody(n) }</textarea>
+		<p class="sheet-error" role="alert" hidden></p>
 		<div class="sheet-bar">
 			<div class="swatches" role="radiogroup" aria-label="Color">
 				for _, c := range store.NoteColors {
@@ -74,6 +127,10 @@ templ NoteDialog(n *store.Note) {
 				}
 			</div>
 			<span class="grow"></span>
+			<button type="button" class="icon-btn" data-add-image aria-label="Add image" title="Add image">
+				@icon("image")
+			</button>
+			<input type="file" class="image-input" accept="image/jpeg,image/png,image/gif,image/webp" multiple hidden/>
 			if n != nil {
 				<button
 					type="button"

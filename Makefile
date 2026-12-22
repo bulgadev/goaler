@@ -26,4 +26,4 @@ desktop-build:
 	@echo "-> desktop/build/bin/goaler"
 
 clean:
-	rm -rf desktop/build/bin goaler.db*
+	rm -rf desktop/build/bin goaler.db* blobs

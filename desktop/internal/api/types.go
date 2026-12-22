@@ -87,7 +87,24 @@ type Note struct {
 	Color     string `json:"color"`
 	Pinned    bool   `json:"pinned"`
 	UpdatedAt int64  `json:"updated_at"`
+	// Images are the attached images, in order.
+	Images []Image `json:"images,omitempty"`
 }
+
+// Image is an uploaded image: its id and size in pixels.
+type Image struct {
+	ID     string `json:"id"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	Mime   string `json:"mime,omitempty"`
+}
+
+// MaxNoteImages is how many images a sticky note can hold, and
+// MaxImageUpload how large an uploaded file can be.
+const (
+	MaxNoteImages  = 10
+	MaxImageUpload = 10 << 20
+)
 
 type Today struct {
 	Points Points `json:"points"`
@@ -132,10 +149,16 @@ type Doc struct {
 // Block is one paragraph-level unit of a note. Text uses "\n" for line
 // breaks inside a block. Span offsets count UTF-16 code units.
 type Block struct {
-	Type   string `json:"type"` // p h1 h2 h3 bullet number quote code hr
+	Type   string `json:"type"` // p h1 h2 h3 bullet number quote code hr image
 	Text   string `json:"text"`
 	Indent int    `json:"indent,omitempty"`
 	Spans  []Span `json:"spans,omitempty"`
+
+	// Only for images; the size is in pixels.
+	ImageID string `json:"image_id,omitempty"`
+	Alt     string `json:"alt,omitempty"`
+	Width   int    `json:"width,omitempty"`
+	Height  int    `json:"height,omitempty"`
 }
 
 // Span formats Text[Start:End] (UTF-16 offsets).

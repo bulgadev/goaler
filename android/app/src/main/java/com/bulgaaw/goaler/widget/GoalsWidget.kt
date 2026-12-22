@@ -79,8 +79,8 @@ class GoalsWidget : GlanceAppWidget() {
                         Image(ImageProvider(R.mipmap.ic_launcher), "Goaler", GlanceModifier.size(40.dp))
                     }
                 } else {
-                    // Open goals first, like the app's card; respect hide-done-recurring.
-                    val goals = t.goals
+                    // Open goals first, like the app's card; respect hidden flags and hide-done-recurring.
+                    val goals = t.visibleGoals()
                         .filterNot { t.hideDoneRecurring && it.done && it.kind != "once" }
                         .sortedBy { it.done && it.kind != "repeat" }
                     Column(GlanceModifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 10.dp)) {

@@ -374,6 +374,88 @@
     }
   });
 
+  // Images on a sticky note. Each upload shows at once from the local file;
+  // its hidden image_ids input is named only once the server has it. Saving
+  // while uploads run waits for them.
+  const images = window.goalerImages;
+  const noteSheet = () => modal.querySelector('.note-sheet');
+  const sheetError = (form, msg) => {
+    const p = form.querySelector('.sheet-error');
+    p.textContent = msg;
+    p.hidden = !msg;
+  };
+  const addImages = async (form, files) => {
+    const list = form.querySelector('.sheet-imgs');
+    const max = Number(list.dataset.max);
+    const room = max - list.childElementCount;
+    sheetError(form, files.length > room ? `A note can hold up to ${max} images.` : '');
+    await Promise.all(files.slice(0, Math.max(room, 0)).map(async (file) => {
+      const item = form.querySelector('.sheet-img-tpl').content.firstElementChild.cloneNode(true);
+      const img = item.querySelector('img');
+      img.src = URL.createObjectURL(file);
+      item.classList.add('uploading');
+      list.append(item);
+      try {
+        const up = await images.upload(file);
+        img.dataset.full = up.url;
+        const input = item.querySelector('input');
+        input.name = 'image_ids';
+        input.value = up.id;
+        item.classList.remove('uploading');
+      } catch (err) {
+        item.remove();
+        delete form.dataset.saveWhenReady; // show the problem instead of closing
+        sheetError(form, err.message);
+      }
+    }));
+    if (form.isConnected && form.dataset.saveWhenReady && !form.querySelector('.uploading')) form.requestSubmit();
+  };
+  modal.addEventListener('submit', (e) => {
+    if (!e.target.querySelector('.sheet-img.uploading')) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    e.target.dataset.saveWhenReady = '1';
+  }, true);
+  modal.addEventListener('click', (e) => {
+    const form = noteSheet();
+    if (!form) return;
+    if (e.target.closest('[data-add-image]')) {
+      form.querySelector('.image-input').click();
+      return;
+    }
+    const item = e.target.closest('.sheet-img');
+    if (e.target.closest('[data-remove-image]')) {
+      item.remove();
+      sheetError(form, '');
+    } else if (e.target.closest('[data-zoom-image]')) {
+      const img = item.querySelector('img');
+      images.zoom(img.dataset.full || img.src);
+    }
+  });
+  modal.addEventListener('change', (e) => {
+    if (!e.target.classList.contains('image-input')) return;
+    const picked = [...e.target.files];
+    e.target.value = '';
+    if (picked.length) addImages(noteSheet(), picked);
+  });
+  modal.addEventListener('paste', (e) => {
+    const form = noteSheet();
+    const pasted = images.files(e.clipboardData);
+    // Copied text can come with a picture of itself: the text wins.
+    if (!form || !pasted.length || e.clipboardData.getData('text/plain')) return;
+    e.preventDefault();
+    addImages(form, pasted);
+  });
+  for (const type of ['dragover', 'dragleave', 'drop']) {
+    modal.addEventListener(type, (e) => {
+      const form = noteSheet();
+      if (!form || !images.hasFiles(e.dataTransfer)) return;
+      e.preventDefault(); // or the browser would open the file
+      form.classList.toggle('drop-images', type === 'dragover');
+      if (type === 'drop') addImages(form, images.files(e.dataTransfer));
+    });
+  }
+
   // Ctrl/Cmd+Enter saves the note and event popups.
   modal.addEventListener('keydown', (e) => {
     if (e.key !== 'Enter' || !(e.ctrlKey || e.metaKey)) return;

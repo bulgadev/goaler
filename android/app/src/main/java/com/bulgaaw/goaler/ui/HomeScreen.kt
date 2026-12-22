@@ -64,6 +64,7 @@ import androidx.compose.ui.unit.sp
 import com.bulgaaw.goaler.data.AppState
 import com.bulgaaw.goaler.data.Goal
 import com.bulgaaw.goaler.data.Note
+import com.bulgaaw.goaler.data.Tag
 import com.bulgaaw.goaler.data.fresh
 import com.bulgaaw.goaler.data.nextReset
 import kotlinx.coroutines.delay
@@ -75,6 +76,7 @@ fun HomeScreen(state: AppState, nav: Nav) {
     var menu by remember { mutableStateOf(false) }
     var goalSheet by remember { mutableStateOf<GoalSheetTarget?>(null) }
     var folderDialog by remember { mutableStateOf(false) }
+    var flagsSheet by remember { mutableStateOf(false) }
     val raw by state.today.collectAsState()
 
     // Show yesterday's cached state as reset once midnight (or Monday) passes.
@@ -111,9 +113,11 @@ fun HomeScreen(state: AppState, nav: Nav) {
                 TodoTab(
                     state,
                     nav,
-                    today?.goals.orEmpty(),
+                    today?.visibleGoals().orEmpty(),
+                    today?.tags.orEmpty(),
                     today?.notes.orEmpty(),
                     today?.hideDoneRecurring == true,
+                    editFlags = { flagsSheet = true },
                 ) { goalSheet = GoalSheetTarget(it) }
             } else {
                 DocsTab(state, nav)
@@ -163,6 +167,9 @@ fun HomeScreen(state: AppState, nav: Nav) {
     goalSheet?.let { target ->
         GoalSheet(state, target.goal) { goalSheet = null }
     }
+    if (flagsSheet) {
+        FlagsSheet(state, today?.tags.orEmpty()) { flagsSheet = false }
+    }
     if (folderDialog) {
         NameDialog("Folder", "", "Create") { name ->
             folderDialog = false
@@ -203,8 +210,10 @@ private fun TodoTab(
     state: AppState,
     nav: Nav,
     goals: List<Goal>,
+    tags: List<Tag>,
     notes: List<Note>,
     hideDoneRecurring: Boolean,
+    editFlags: () -> Unit,
     editGoal: (Goal) -> Unit,
 ) {
     var refreshing by remember { mutableStateOf(false) }
@@ -221,22 +230,31 @@ private fun TodoTab(
             verticalItemSpacing = 12.dp,
             modifier = Modifier.fillMaxSize(),
         ) {
-            if (goals.isNotEmpty()) {
+            if (goals.isNotEmpty() || tags.isNotEmpty()) {
                 item(key = "goals", span = StaggeredGridItemSpan.FullLine) {
-                    Box(Modifier.fillMaxWidth().padding(bottom = 16.dp), contentAlignment = Alignment.TopCenter) {
-                        GoalsCard(state, goals, hideDoneRecurring, editGoal)
+                    Column(
+                        Modifier.fillMaxWidth().padding(bottom = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (tags.isNotEmpty()) {
+                            FlagBar(tags, { state.setTagHidden(it, !it.hidden) }, editFlags)
+                        }
+                        if (goals.isNotEmpty()) {
+                            GoalsCard(state, goals, tags.associateBy { it.id }, hideDoneRecurring, editGoal)
+                        }
                     }
                 }
             }
             items(notes, key = { "n${it.id}" }) { n ->
-                NoteCard(n) { nav.go(Screen.Note(n.id)) }
+                NoteCard(state, n) { nav.go(Screen.Note(n.id)) }
             }
         }
     }
 }
 
 @Composable
-private fun GoalsCard(state: AppState, goals: List<Goal>, hideDoneRecurring: Boolean, edit: (Goal) -> Unit) {
+private fun GoalsCard(state: AppState, goals: List<Goal>, tags: Map<Long, Tag>, hideDoneRecurring: Boolean, edit: (Goal) -> Unit) {
     val open = goals.filter { !it.done }
     val done = goals.filter { it.done }
     val doneRecurring = done.count { it.kind != "once" }
@@ -250,14 +268,14 @@ private fun GoalsCard(state: AppState, goals: List<Goal>, hideDoneRecurring: Boo
             .border(1.dp, C.line, RoundedCornerShape(8.dp))
             .padding(vertical = 6.dp),
     ) {
-        open.forEach { GoalRow(state, it, edit) }
+        open.forEach { GoalRow(state, it, tags[it.tagId], edit) }
         if (open.isNotEmpty() && done.isNotEmpty()) HorizontalDivider(color = C.line, modifier = Modifier.padding(vertical = 6.dp))
         if (doneRecurring > 0) {
             DoneRecurringToggle(hideDoneRecurring, doneRecurring) {
                 state.setHideDoneRecurring(!hideDoneRecurring)
             }
         }
-        visibleDone.forEach { GoalRow(state, it, edit) }
+        visibleDone.forEach { GoalRow(state, it, tags[it.tagId], edit) }
     }
 }
 
@@ -284,7 +302,7 @@ private fun DoneRecurringToggle(hidden: Boolean, count: Int, onClick: () -> Unit
 }
 
 @Composable
-private fun GoalRow(state: AppState, g: Goal, edit: (Goal) -> Unit) {
+private fun GoalRow(state: AppState, g: Goal, tag: Tag?, edit: (Goal) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -334,6 +352,10 @@ private fun GoalRow(state: AppState, g: Goal, edit: (Goal) -> Unit) {
                 Text("×${g.count}", fontSize = 13.sp, color = C.muted)
             }
         }
+        if (tag != null) {
+            Spacer(Modifier.width(8.dp))
+            GoalFlag(tag, g.done)
+        }
         Text("+${g.points}", fontSize = 13.sp, color = C.faint, modifier = Modifier.widthIn(min = 40.dp).padding(start = 12.dp), textAlign = androidx.compose.ui.text.style.TextAlign.End)
     }
 }
@@ -344,7 +366,7 @@ private fun Meta(text: String) {
 }
 
 @Composable
-private fun NoteCard(n: Note, open: () -> Unit) {
+private fun NoteCard(state: AppState, n: Note, open: () -> Unit) {
     val bg = C.note(n.color)
     Box(
         Modifier
@@ -352,15 +374,34 @@ private fun NoteCard(n: Note, open: () -> Unit) {
             .clip(RoundedCornerShape(8.dp))
             .background(bg)
             .then(if (n.color == "default" || n.color.isEmpty()) Modifier.border(1.dp, C.line, RoundedCornerShape(8.dp)) else Modifier)
-            .clickable(onClick = open)
-            .heightIn(min = 64.dp)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .clickable(onClick = open),
     ) {
-        Column(Modifier.padding(end = if (n.pinned) 22.dp else 0.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (n.title.isNotBlank()) Text(n.title, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-            if (n.body.isNotBlank()) Text(n.body, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 15, overflow = TextOverflow.Ellipsis)
+        val hasImages = n.images.isNotEmpty()
+        Column {
+            if (hasImages) CardImages(state, n.images)
+            if (!hasImages || n.title.isNotBlank() || n.body.isNotBlank()) {
+                Column(
+                    Modifier
+                        .heightIn(min = if (hasImages) 0.dp else 64.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp)
+                        .padding(end = if (n.pinned && !hasImages) 22.dp else 0.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (n.title.isNotBlank()) Text(n.title, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                    if (n.body.isNotBlank()) Text(n.body, fontSize = 14.sp, lineHeight = 20.sp, maxLines = 15, overflow = TextOverflow.Ellipsis)
+                }
+            }
         }
-        if (n.pinned) GIcon(Ic.pinFilled, tint = C.muted, size = 18.dp, modifier = Modifier.align(Alignment.TopEnd))
+        if (n.pinned) {
+            if (hasImages) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).padding(6.dp).size(28.dp).background(C.bg.copy(alpha = .85f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) { GIcon(Ic.pinFilled, tint = C.ink, size = 16.dp) }
+            } else {
+                GIcon(Ic.pinFilled, tint = C.muted, size = 18.dp, modifier = Modifier.align(Alignment.TopEnd).padding(top = 12.dp, end = 16.dp))
+            }
+        }
     }
 }
 

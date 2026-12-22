@@ -16,6 +16,7 @@ templ DocsPage(p store.Points, roots []*store.FolderNode, rootDocs []*store.Doc,
 			@topBar("docs", p)
 			@recoveryBanner()
 			@DocsWorkspace(roots, rootDocs, folders, active, false, showDoc)
+			<script src={ assetURL("images.js") }></script>
 			<script src={ assetURL("docs.js") }></script>
 		</body>
 	</html>
@@ -257,6 +258,10 @@ templ DocPane(d *store.Doc, folders []store.FolderOption, focusTitle bool) {
 					<button type="button" class="tb-btn" data-action="spoiler" aria-label="Spoiler" title="Spoiler (Ctrl+Shift+H)" aria-pressed="false">
 						@icon("eye-off")
 					</button>
+					<button type="button" class="tb-btn" data-action="image" aria-label="Insert image" title="Insert image">
+						@icon("image")
+					</button>
+					<input type="file" class="image-input" accept="image/jpeg,image/png,image/gif,image/webp" multiple hidden/>
 				</div>
 				</div>
 				<span class="grow"></span>

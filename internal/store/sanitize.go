@@ -60,19 +60,24 @@ const (
 )
 
 // SanitizeHTML keeps a safe subset of rich-text HTML tags and attributes.
-func SanitizeHTML(raw string) string {
+// Images survive only as references to uploaded ones (see docimages.go);
+// whether they belong to the user is checked when the doc is saved.
+func SanitizeHTML(raw string) string { return sanitizeHTML(raw, nil) }
+
+// sanitizeHTML is SanitizeHTML keeping only the images lookup knows.
+func sanitizeHTML(raw string, lookup func(id string) *Image) string {
 	// Strip zero-width space placeholders inserted by the editor for empty inline spans.
 	cleaned := strings.ReplaceAll(raw, "\u200B", "")
 	if strings.TrimSpace(cleaned) == "" {
 		return ""
 	}
-	ctx := &html.Node{Type: html.ElementNode, DataAtom: atom.Body, Data: "body"}
-	nodes, err := html.ParseFragment(strings.NewReader(cleaned), ctx)
+	body, err := parseBody(cleaned)
 	if err != nil {
 		return html.EscapeString(cleaned)
 	}
+	liftImages(body, lookup)
 	var buf bytes.Buffer
-	for _, n := range nodes {
+	for n := body.FirstChild; n != nil; n = n.NextSibling {
 		writeSanitized(&buf, n)
 	}
 	return buf.String()
@@ -84,6 +89,12 @@ func writeSanitized(buf *bytes.Buffer, n *html.Node) {
 		buf.WriteString(html.EscapeString(n.Data))
 	case html.ElementNode:
 		if droppedSubtreeTags[n.DataAtom] {
+			return
+		}
+		if n.Data == figureNode {
+			w, _ := strconv.Atoi(attr(n, "width"))
+			h, _ := strconv.Atoi(attr(n, "height"))
+			imageFigure(buf, attr(n, "id"), attr(n, "alt"), w, h)
 			return
 		}
 		if !allowedTags[n.DataAtom] {
@@ -182,19 +193,27 @@ func isSpoiler(n *html.Node) bool {
 // SpoilerMask stands in for hidden text in previews.
 const SpoilerMask = "[...]"
 
-// PlainText extracts collapsed plain text from HTML, spoilers included (for
-// search).
+// ImagePreview stands in for a doc's text when it only has images.
+const ImagePreview = "[Image]"
+
+// PlainText extracts collapsed plain text from HTML, spoilers and image
+// descriptions included (for search).
 func PlainText(raw string) string {
 	return plainText(raw, false)
 }
 
-// PreviewText is PlainText with each spoiler replaced by SpoilerMask, for
-// note list previews that must not give the answer away.
+// PreviewText is the text of a doc with each spoiler replaced by SpoilerMask,
+// for note list previews that must not give the answer away. Images show only
+// when there is no text.
 func PreviewText(raw string) string {
-	return plainText(raw, true)
+	s := plainText(raw, true)
+	if s == "" && len(HTMLImageIDs(raw)) > 0 {
+		return ImagePreview
+	}
+	return s
 }
 
-func plainText(raw string, maskSpoilers bool) string {
+func plainText(raw string, preview bool) string {
 	if strings.TrimSpace(raw) == "" {
 		return ""
 	}
@@ -213,13 +232,17 @@ func plainText(raw string, maskSpoilers bool) string {
 			if droppedSubtreeTags[n.DataAtom] {
 				return
 			}
-			if maskSpoilers && isSpoiler(n) {
+			if preview && isSpoiler(n) {
 				b.WriteString(SpoilerMask)
 				return
 			}
 			switch n.DataAtom {
-			case atom.P, atom.Div, atom.Br, atom.H1, atom.H2, atom.H3, atom.Li, atom.Blockquote, atom.Pre, atom.Hr:
+			case atom.P, atom.Div, atom.Br, atom.H1, atom.H2, atom.H3, atom.Li, atom.Blockquote, atom.Pre, atom.Hr, atom.Figure:
 				b.WriteByte(' ')
+			case atom.Img:
+				if id, alt, _, _ := htmlImage(n); id != "" && !preview {
+					b.WriteString(alt)
+				}
 			}
 			for c := n.FirstChild; c != nil; c = c.NextSibling {
 				walk(c)

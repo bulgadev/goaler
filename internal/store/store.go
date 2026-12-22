@@ -1,7 +1,8 @@
 // Package store persists users, sessions, goals, goal flags, completions, notes, folders,
-// docs, calendar events, and per-user settings in SQLite.
+// docs, calendar events, and per-user settings in SQLite, and images in
+// encrypted files beside it (images.go).
 //
-// Personal content (goal titles, flag names, sticky notes, folder names, docs, events, email) is
+// Personal content (goal titles, flag names, sticky notes, folder names, docs, images, events, email) is
 // encrypted at rest with the owning user's data key (DEK); see crypt.go and
 // SECURITY.md. Content is only reachable through a UserStore built with that
 // key (ForUser). Plaintext metadata that the server needs without the key,
@@ -36,6 +37,9 @@ var ErrConflict = errors.New("changed elsewhere")
 type Store struct {
 	db  *sql.DB
 	now func() time.Time
+
+	blobDir        string // encrypted image files, see images.go
+	maxUserStorage int64  // bytes of image files per user
 }
 
 // UserStore scopes all data operations to a single user and their timezone.
@@ -134,6 +138,30 @@ CREATE TABLE IF NOT EXISTS events (
 	updated_at  INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_events_user ON events(user_id);
+CREATE TABLE IF NOT EXISTS images (
+	id          TEXT    PRIMARY KEY,
+	user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	size_bytes  INTEGER NOT NULL,
+	meta        TEXT    NOT NULL,
+	has_thumb   INTEGER NOT NULL DEFAULT 0,
+	created_at  INTEGER NOT NULL,
+	orphaned_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_images_user ON images(user_id);
+CREATE INDEX IF NOT EXISTS idx_images_orphaned ON images(orphaned_at) WHERE orphaned_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS note_images (
+	note_id  INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE,
+	image_id TEXT    NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+	position INTEGER NOT NULL,
+	PRIMARY KEY (note_id, image_id)
+);
+CREATE INDEX IF NOT EXISTS idx_note_images_image ON note_images(image_id);
+CREATE TABLE IF NOT EXISTS doc_images (
+	doc_id   INTEGER NOT NULL REFERENCES docs(id) ON DELETE CASCADE,
+	image_id TEXT    NOT NULL REFERENCES images(id) ON DELETE CASCADE,
+	PRIMARY KEY (doc_id, image_id)
+);
+CREATE INDEX IF NOT EXISTS idx_doc_images_image ON doc_images(image_id);
 CREATE TABLE IF NOT EXISTS settings (
 	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	key     TEXT    NOT NULL,
@@ -229,7 +257,8 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
-	s := &Store{db: db, now: time.Now}
+	s := &Store{db: db, now: time.Now,
+		blobDir: filepath.Join(filepath.Dir(path), "blobs"), maxUserStorage: DefaultMaxUserStorage}
 	if err := s.scrubOnce(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("scrub free pages: %w", err)

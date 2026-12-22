@@ -517,3 +517,66 @@ func TestAPIOnceClearAndHideDoneRecurring(t *testing.T) {
 		t.Fatalf("after never+hide today = %+v", today)
 	}
 }
+
+func TestAPITags(t *testing.T) {
+	_, h := newTestServer(t)
+	c := newAPIUser(t, h, "alice")
+
+	var work apiTag
+	c.json("POST", "/tags", map[string]string{"name": "  Work  "}, http.StatusCreated, &work)
+	if work.Name != "Work" || work.Color == "" || work.Hidden {
+		t.Fatalf("created = %+v", work)
+	}
+	var dup apiTag
+	c.json("POST", "/tags", map[string]string{"name": "work"}, http.StatusCreated, &dup)
+	if dup.ID != work.ID {
+		t.Fatalf("same name made a second flag: %+v", dup)
+	}
+	c.json("POST", "/tags", map[string]string{"name": " "}, http.StatusBadRequest, nil)
+
+	var g apiGoal
+	c.json("POST", "/goals", map[string]any{"title": "Ship", "kind": "once", "points": 5, "tag_id": work.ID}, http.StatusCreated, &g)
+	if g.TagID == nil || *g.TagID != work.ID {
+		t.Fatalf("goal tag = %v", g.TagID)
+	}
+
+	var up apiTag
+	c.json("PATCH", "/tags/"+itoa64(work.ID), map[string]any{"name": "Job", "color": "teal", "hidden": true}, http.StatusOK, &up)
+	if up.Name != "Job" || up.Color != "teal" || !up.Hidden {
+		t.Fatalf("updated = %+v", up)
+	}
+	c.json("PATCH", "/tags/"+itoa64(work.ID), map[string]any{"color": "nope", "name": ""}, http.StatusOK, &up)
+	if up.Name != "Job" || up.Color != "teal" || !up.Hidden {
+		t.Fatalf("bad fields should keep values: %+v", up)
+	}
+
+	// Flagging a goal with a hidden flag shows the flag again.
+	c.json("PUT", "/goals/"+itoa64(g.ID), map[string]any{"tag_id": work.ID}, http.StatusOK, nil)
+	var today struct {
+		Goals []apiGoal `json:"goals"`
+		Tags  []apiTag  `json:"tags"`
+	}
+	c.json("GET", "/today", nil, http.StatusOK, &today)
+	if len(today.Tags) != 1 || today.Tags[0].Hidden {
+		t.Fatalf("flagging a goal should show its flag: %+v", today.Tags)
+	}
+	c.json("PATCH", "/tags/"+itoa64(work.ID), map[string]any{"hidden": true}, http.StatusOK, &up)
+	if !up.Hidden {
+		t.Fatal("hidden = true not applied")
+	}
+
+	other := newAPIUser(t, h, "mallory")
+	other.json("PATCH", "/tags/"+itoa64(work.ID), map[string]any{"name": "x"}, http.StatusNotFound, nil)
+	other.json("POST", "/goals", map[string]any{"title": "Steal", "kind": "once", "points": 1, "tag_id": work.ID}, http.StatusBadRequest, nil)
+	other.json("DELETE", "/tags/"+itoa64(work.ID), nil, http.StatusNoContent, nil)
+	c.json("GET", "/today", nil, http.StatusOK, &today)
+	if len(today.Tags) != 1 || today.Tags[0].Name != "Job" {
+		t.Fatalf("tags = %+v (another user's delete must not reach them)", today.Tags)
+	}
+
+	c.json("DELETE", "/tags/"+itoa64(work.ID), nil, http.StatusNoContent, nil)
+	c.json("GET", "/today", nil, http.StatusOK, &today)
+	if len(today.Tags) != 0 || len(today.Goals) != 1 || today.Goals[0].TagID != nil {
+		t.Fatalf("after delete: tags=%+v goals=%+v", today.Tags, today.Goals)
+	}
+}

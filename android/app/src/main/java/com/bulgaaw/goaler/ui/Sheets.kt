@@ -28,6 +28,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.bulgaaw.goaler.data.AppState
 import com.bulgaaw.goaler.data.Goal
+import com.bulgaaw.goaler.data.newTagColor
 import kotlinx.coroutines.launch
 
 private val kinds = listOf("once" to "Once", "daily" to "Daily", "weekly" to "Weekly", "repeat" to "Repeat")
@@ -64,6 +66,12 @@ fun GoalSheet(state: AppState, goal: Goal?, close: () -> Unit) {
     var title by rememberSaveable { mutableStateOf(goal?.title ?: "") }
     var kind by rememberSaveable { mutableStateOf(goal?.kind ?: "once") }
     var points by rememberSaveable { mutableStateOf((goal?.points ?: 10).toString()) }
+    // The picked flag: an existing one, or a new name created on save (like the web popup).
+    var tagId by rememberSaveable { mutableStateOf(goal?.tagId) }
+    var newTag by rememberSaveable { mutableStateOf<String?>(null) }
+    var flagMenu by rememberSaveable { mutableStateOf(false) }
+    val tags = state.today.collectAsState().value?.tags.orEmpty()
+    val picked = tags.firstOrNull { it.id == tagId }
     var busy by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { if (goal == null) focus.requestFocus() }
@@ -73,7 +81,10 @@ fun GoalSheet(state: AppState, goal: Goal?, close: () -> Unit) {
         if (busy || title.isBlank()) return
         busy = true
         scope.launch {
-            val ok = state.saveGoal(goal?.id, title.trim(), kind, points.toIntOrNull()?.coerceIn(0, 10000) ?: 10)
+            val flag = newTag?.let { name ->
+                state.createTag(name)?.id ?: run { busy = false; return@launch }
+            } ?: picked?.id
+            val ok = state.saveGoal(goal?.id, title.trim(), kind, points.toIntOrNull()?.coerceIn(0, 10000) ?: 10, flag)
             busy = false
             if (ok) dismiss()
         }
@@ -121,14 +132,29 @@ fun GoalSheet(state: AppState, goal: Goal?, close: () -> Unit) {
                     modifier = Modifier.width(64.dp),
                 )
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (goal != null) {
-                    IconBtn(Ic.trash, "Delete", {
-                        scope.launch { if (state.deleteGoal(goal.id)) dismiss() }
-                    })
+            Column {
+                FlagMenu(
+                    flagMenu,
+                    tags,
+                    picked?.id,
+                    newTag,
+                    pick = { t -> tagId = t?.id; newTag = null; flagMenu = false },
+                    create = { name -> newTag = name; tagId = null; flagMenu = false },
+                )
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = if (flagMenu) 8.dp else 0.dp)) {
+                    if (goal != null) {
+                        IconBtn(Ic.trash, "Delete", {
+                            scope.launch { if (state.deleteGoal(goal.id)) dismiss() }
+                        })
+                    }
+                    FlagToggle(
+                        newTag ?: picked?.name,
+                        if (newTag != null) newTagColor(tags) else picked?.color,
+                        flagMenu,
+                    ) { flagMenu = !flagMenu }
+                    Spacer(Modifier.weight(1f))
+                    TextBtn("Save", ::save, enabled = !busy && title.isNotBlank())
                 }
-                Spacer(Modifier.weight(1f))
-                TextBtn("Save", ::save, enabled = !busy && title.isNotBlank())
             }
         }
     }

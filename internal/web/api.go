@@ -3,6 +3,7 @@ package web
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"math"
@@ -28,10 +29,19 @@ import (
 // 400 bad_request, 401 unauthorized / signed_out (sign in again),
 // 403 signup_closed / invalid_passcode / invalid_credentials (wrong secret
 // while signed in), 404 not_found, 409 conflict / username_taken / busy,
-// 413 too_large, 415 unsupported_media_type, 429 rate_limited (Retry-After).
+// 413 too_large, 415 unsupported_media_type, 422 client_outdated,
+// 429 rate_limited (Retry-After), 507 storage_full.
 //
-// Writes with a body must be Content-Type: application/json. POST creates
-// accept an Idempotency-Key header (see idem.go).
+// Writes with a body must be Content-Type: application/json, except image
+// uploads (multipart/form-data). POST creates accept an Idempotency-Key header
+// (see idem.go).
+//
+// Images: POST /images uploads one and returns its id. A sticky note lists
+// its images' ids in "image_ids", a note has blocks of type "image". An image
+// nothing uses is deleted after a day. Clients that show images say so with
+// "X-Goaler-Features: images"; without it, saving over a note that has images
+// is refused (422 client_outdated), since a client that doesn't know them
+// would silently delete them.
 //
 // Encryption at rest is transparent to clients: the Bearer token both
 // identifies the session and unwraps the user's data key on the server for
@@ -74,9 +84,16 @@ func (h *handler) api() http.Handler {
 	priv(p("POST", "/goals/{id}/complete"), h.apiGoalAction((*store.UserStore).Complete))
 	priv(p("POST", "/goals/{id}/undo"), h.apiGoalAction((*store.UserStore).Undo))
 
+	priv(p("POST", "/tags"), h.idempotent(h.apiCreateTag))
+	priv(p("PATCH", "/tags/{id}"), h.apiUpdateTag)
+	priv(p("DELETE", "/tags/{id}"), h.apiDeleteTag)
+
 	priv(p("POST", "/notes"), h.idempotent(h.apiCreateNote))
 	priv(p("PUT", "/notes/{id}"), h.apiUpdateNote)
 	priv(p("DELETE", "/notes/{id}"), h.apiDeleteNote)
+
+	priv(p("POST", "/images"), h.idempotent(h.apiUploadImage))
+	priv(p("GET", "/images/{id}"), h.apiImage)
 
 	priv(p("GET", "/docs"), h.apiDocs)
 	priv(p("POST", "/docs"), h.idempotent(h.apiCreateDoc))
@@ -96,7 +113,7 @@ func (h *handler) api() http.Handler {
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
-		if hasBody(r) && !isJSON(r.Header.Get("Content-Type")) {
+		if hasBody(r) && !isJSON(r.Header.Get("Content-Type")) && !isImageUpload(r) {
 			// Also keeps browsers from posting forms here cross-site.
 			apiError(w, http.StatusUnsupportedMediaType, "unsupported_media_type", "Send JSON.")
 			return
@@ -163,6 +180,10 @@ func apiFail(w http.ResponseWriter, r *http.Request, err error) {
 		apiError(w, http.StatusBadRequest, "bad_request", "Invalid folder.")
 	case errors.Is(err, auth.ErrBusy):
 		apiError(w, http.StatusConflict, "busy", "Your account changed elsewhere. Try again.")
+	case errors.Is(err, store.ErrUnknownImage):
+		apiError(w, http.StatusBadRequest, "bad_request", "An image is no longer available. Add it again.")
+	case errors.Is(err, store.ErrTooManyImages):
+		apiError(w, http.StatusBadRequest, "bad_request", fmt.Sprintf("A note can hold up to %d images.", store.MaxNoteImages))
 	case errors.Is(err, store.ErrDocTooLarge):
 		apiError(w, http.StatusRequestEntityTooLarge, "too_large", "This note is too large.")
 	case errors.As(err, &maxErr):
@@ -247,12 +268,21 @@ type apiTag struct {
 }
 
 type apiNote struct {
-	ID        int64  `json:"id"`
-	Title     string `json:"title"`
-	Body      string `json:"body"`
-	Color     string `json:"color"`
-	Pinned    bool   `json:"pinned"`
-	UpdatedAt int64  `json:"updated_at"`
+	ID        int64         `json:"id"`
+	Title     string        `json:"title"`
+	Body      string        `json:"body"`
+	Color     string        `json:"color"`
+	Pinned    bool          `json:"pinned"`
+	UpdatedAt int64         `json:"updated_at"`
+	Images    []apiImageRef `json:"images"`
+}
+
+// apiImageRef is an image attached to a sticky note.
+type apiImageRef struct {
+	ID     string `json:"id"`
+	Width  int    `json:"width"`
+	Height int    `json:"height"`
+	Mime   string `json:"mime"`
 }
 
 type apiFolder struct {
@@ -316,7 +346,11 @@ func toAPIGoal(us *store.UserStore, g *store.Goal, onceClear store.OnceClear) ap
 }
 
 func toAPINote(n *store.Note) apiNote {
-	return apiNote{ID: n.ID, Title: n.Title, Body: n.Body, Color: n.Color, Pinned: n.Pinned, UpdatedAt: n.UpdatedAt.Unix()}
+	images := make([]apiImageRef, 0, len(n.Images))
+	for _, i := range n.Images {
+		images = append(images, apiImageRef{ID: i.ID, Width: i.Width, Height: i.Height, Mime: i.Mime})
+	}
+	return apiNote{ID: n.ID, Title: n.Title, Body: n.Body, Color: n.Color, Pinned: n.Pinned, UpdatedAt: n.UpdatedAt.Unix(), Images: images}
 }
 
 func toAPIDocSummary(d *store.Doc) apiDocSummary {
@@ -721,7 +755,7 @@ func (h *handler) apiToday(w http.ResponseWriter, r *http.Request) {
 		Notes:             []apiNote{},
 	}
 	for _, t := range tags {
-		out.Tags = append(out.Tags, apiTag{ID: t.ID, Name: t.Name, Color: t.Color, Hidden: t.Hidden})
+		out.Tags = append(out.Tags, toAPITag(t))
 	}
 	for _, g := range goals {
 		out.Goals = append(out.Goals, toAPIGoal(us, g, onceClear))
@@ -755,6 +789,14 @@ func (b goalBody) applyTag(w http.ResponseWriter, r *http.Request, us *store.Use
 			apiFail(w, r, err)
 		}
 		return nil, false
+	}
+	// Like the web popup: flagging a goal shows that flag's goals again, so
+	// the goal doesn't vanish from the list as it is saved.
+	if *b.TagID != 0 {
+		if err := us.SetTagHidden(*b.TagID, false); err != nil {
+			apiFail(w, r, err)
+			return nil, false
+		}
 	}
 	g, err := us.Goal(g.ID)
 	if err != nil {
@@ -901,9 +943,14 @@ type noteBody struct {
 	Body   *string `json:"body"`
 	Color  *string `json:"color"`
 	Pinned *bool   `json:"pinned"`
+	// Ids from POST /images, in order: absent keeps the images, [] removes
+	// them all.
+	ImageIDs *[]string `json:"image_ids"`
 }
 
-func (b noteBody) apply(title, body, color string) (string, string, string, bool) {
+// apply returns the note's new text and whether it is then empty. images is
+// how many it has now.
+func (b noteBody) apply(title, body, color string, images int) (string, string, string, bool) {
 	if b.Title != nil {
 		title = strings.TrimSpace(*b.Title)
 	}
@@ -913,7 +960,10 @@ func (b noteBody) apply(title, body, color string) (string, string, string, bool
 	if b.Color != nil {
 		color = *b.Color
 	}
-	return title, body, color, title == "" && strings.TrimSpace(body) == ""
+	if b.ImageIDs != nil {
+		images = len(*b.ImageIDs)
+	}
+	return title, body, color, title == "" && strings.TrimSpace(body) == "" && images == 0
 }
 
 func (h *handler) apiCreateNote(w http.ResponseWriter, r *http.Request) {
@@ -921,13 +971,17 @@ func (h *handler) apiCreateNote(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &in) {
 		return
 	}
-	title, body, color, empty := in.apply("", "", "")
+	title, body, color, empty := in.apply("", "", "", 0)
 	if empty {
-		apiError(w, http.StatusBadRequest, "bad_request", "A note needs a title or text.")
+		apiError(w, http.StatusBadRequest, "bad_request", "A note needs a title, text or an image.")
 		return
 	}
 	us := h.userStore(r)
-	n, err := us.CreateNote(title, body, color)
+	var images []string
+	if in.ImageIDs != nil {
+		images = *in.ImageIDs
+	}
+	n, err := us.CreateNoteWithImages(title, body, color, images)
 	if err == nil && in.Pinned != nil && *in.Pinned {
 		n, err = us.TogglePin(n.ID)
 	}
@@ -955,7 +1009,7 @@ func (h *handler) apiUpdateNote(w http.ResponseWriter, r *http.Request) {
 		apiFail(w, r, err)
 		return
 	}
-	title, body, color, empty := in.apply(cur.Title, cur.Body, cur.Color)
+	title, body, color, empty := in.apply(cur.Title, cur.Body, cur.Color, len(cur.Images))
 	if empty {
 		if err := us.DeleteNote(id); err != nil {
 			apiFail(w, r, err)
@@ -964,7 +1018,7 @@ func (h *handler) apiUpdateNote(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	n, err := us.UpdateNote(id, title, body, color)
+	n, err := us.UpdateNoteWithImages(id, title, body, color, in.ImageIDs)
 	if err == nil && in.Pinned != nil && *in.Pinned != n.Pinned {
 		n, err = us.TogglePin(id)
 	}
@@ -1072,6 +1126,17 @@ func (h *handler) apiUpdateDoc(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	us := h.userStore(r)
+	if !clientFeature(r, "images") {
+		has, err := us.DocHasImages(id)
+		if err != nil {
+			apiFail(w, r, err)
+			return
+		}
+		if has {
+			apiError(w, http.StatusUnprocessableEntity, "client_outdated", "This note has images. Update the app to edit it.")
+			return
+		}
+	}
 	content, err := store.BlocksHTML(*in.Blocks)
 	if err != nil {
 		apiFail(w, r, err)
@@ -1228,6 +1293,95 @@ func (h *handler) apiDeleteFolder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.userStore(r).DeleteFolder(id); err != nil {
+		apiFail(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func toAPITag(t *store.Tag) apiTag {
+	return apiTag{ID: t.ID, Name: t.Name, Color: t.Color, Hidden: t.Hidden}
+}
+
+// apiCreateTag adds a flag. A flag with the same name (ignoring case) is
+// returned instead of a duplicate; a missing or unknown color takes the
+// first one no flag uses yet.
+func (h *handler) apiCreateTag(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Name  string `json:"name"`
+		Color string `json:"color"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	name := store.CleanTagName(in.Name)
+	if name == "" {
+		apiError(w, http.StatusBadRequest, "bad_request", "A flag needs a name.")
+		return
+	}
+	t, err := h.userStore(r).CreateTag(name, in.Color)
+	if errors.Is(err, store.ErrTooManyTags) {
+		apiError(w, http.StatusConflict, "too_many", "Too many flags.")
+		return
+	}
+	if err != nil {
+		apiFail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toAPITag(t))
+}
+
+// apiUpdateTag renames, recolors, hides or shows a flag. Absent fields keep
+// their value; an empty name or unknown color is ignored.
+func (h *handler) apiUpdateTag(w http.ResponseWriter, r *http.Request) {
+	id, ok := apiID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Name   *string `json:"name"`
+		Color  *string `json:"color"`
+		Hidden *bool   `json:"hidden"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	us := h.userStore(r)
+	t, err := us.Tag(id)
+	if err != nil {
+		apiFail(w, r, err)
+		return
+	}
+	if in.Name != nil || in.Color != nil {
+		name, color := "", ""
+		if in.Name != nil {
+			name = *in.Name
+		}
+		if in.Color != nil {
+			color = *in.Color
+		}
+		if t, err = us.UpdateTag(id, name, color); err != nil {
+			apiFail(w, r, err)
+			return
+		}
+	}
+	if in.Hidden != nil && *in.Hidden != t.Hidden {
+		if err := us.SetTagHidden(id, *in.Hidden); err != nil {
+			apiFail(w, r, err)
+			return
+		}
+		t.Hidden = *in.Hidden
+	}
+	writeJSON(w, http.StatusOK, toAPITag(t))
+}
+
+// apiDeleteTag removes a flag; its goals stay, without a flag.
+func (h *handler) apiDeleteTag(w http.ResponseWriter, r *http.Request) {
+	id, ok := apiID(w, r)
+	if !ok {
+		return
+	}
+	if err := h.userStore(r).DeleteTag(id); err != nil {
 		apiFail(w, r, err)
 		return
 	}

@@ -37,6 +37,20 @@ object C {
     )
 
     fun note(name: String) = notes[name] ?: bg
+
+    // Goal flag colors (app.css .f-*).
+    val flags = mapOf(
+        "red" to Color(0xFFD93025),
+        "orange" to Color(0xFFE8710A),
+        "yellow" to Color(0xFFF2A600),
+        "green" to Color(0xFF1E8E3E),
+        "teal" to Color(0xFF129EAF),
+        "blue" to Color(0xFF1A73E8),
+        "purple" to Color(0xFF9334E6),
+        "pink" to Color(0xFFD01884),
+    )
+
+    fun flag(name: String) = flags[name] ?: muted
 }
 
 private val scheme = lightColorScheme(

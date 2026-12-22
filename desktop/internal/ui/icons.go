@@ -97,6 +97,7 @@ var (
 	icMore       = newIcon("more", "F"+circle(12, 5, 1.6), "F"+circle(12, 12, 1.6), "F"+circle(12, 19, 1.6))
 	icUndo       = newIcon("undo", "M9 14 4 9l5-5", "M4 9h10.5a5.5 5.5 0 0 1 0 11H11")
 	icRedo       = newIcon("redo", "m15 14 5-5-5-5", "M20 9H9.5a5.5 5.5 0 0 0 0 11H13")
+	icImage      = newIcon("image", "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", circle(9, 9, 2), "m21 15-3.09-3.09a2 2 0 0 0-2.82 0L6 21")
 	icPalette    = newIcon("palette", circle(12, 12, 9), "F"+circle(7.5, 10.5, 1.2), "F"+circle(10.5, 7, 1.2), "F"+circle(15, 7.5, 1.2), "F"+circle(17, 11.5, 1.2))
 	icCloud      = newIcon("cloud-off", "m2 2 20 20", "M5.78 5.78A7 7 0 0 0 9 19h8.5a4.5 4.5 0 0 0 1.31-.2", "M21.53 16.5A4.5 4.5 0 0 0 17.5 10h-1.79A7 7 0 0 0 10.14 5.07")
 	icBrandCheck = newIcon("brand", "M9 16.5l4.5 4.5L23 11.5")

@@ -375,3 +375,66 @@ func TestZeroKeysAreRejected(t *testing.T) {
 		t.Fatalf("Seal after Zero: %v", err)
 	}
 }
+
+func TestSealBytes(t *testing.T) {
+	key := mustKey(t)
+	aad := ImageAAD(7, ImageBlob, "abc")
+	if aad != "goaler:v1:user:7:images:blob:abc" {
+		t.Fatalf("aad = %q", aad)
+	}
+	for _, pt := range [][]byte{nil, []byte("x"), bytes.Repeat([]byte("pixels"), 5000)} {
+		sealed, err := SealBytes(key, pt, aad)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(sealed) != 1+24+len(pt)+16 || sealed[0] != 1 {
+			t.Fatalf("sealed %d bytes into %d, version %d", len(pt), len(sealed), sealed[0])
+		}
+		if len(pt) > 1 && bytes.Contains(sealed, []byte("pixels")) {
+			t.Fatal("plaintext visible")
+		}
+		got, err := OpenBytes(key, sealed, aad)
+		if err != nil || !bytes.Equal(got, pt) {
+			t.Fatalf("round trip: %v", err)
+		}
+
+		for _, other := range []string{ImageAAD(8, ImageBlob, "abc"), ImageAAD(7, ImageThumb, "abc"), ImageAAD(7, ImageMeta, "abc"), ImageAAD(7, ImageBlob, "abd"), ""} {
+			if _, err := OpenBytes(key, sealed, other); !errors.Is(err, ErrDecrypt) {
+				t.Fatalf("aad %q: %v", other, err)
+			}
+		}
+		if _, err := OpenBytes(mustKey(t), sealed, aad); !errors.Is(err, ErrDecrypt) {
+			t.Fatalf("wrong key: %v", err)
+		}
+		for _, i := range []int{1, 24, 25, len(sealed) - 1} {
+			bad := bytes.Clone(sealed)
+			bad[i] ^= 1
+			if _, err := OpenBytes(key, bad, aad); !errors.Is(err, ErrDecrypt) {
+				t.Fatalf("flipped byte %d: %v", i, err)
+			}
+		}
+		// Failed attempts leave the input usable.
+		if _, err := OpenBytes(key, sealed, aad); err != nil {
+			t.Fatalf("after failed attempts: %v", err)
+		}
+	}
+	a, _ := SealBytes(key, []byte("same"), aad)
+	b, _ := SealBytes(key, []byte("same"), aad)
+	if bytes.Equal(a, b) {
+		t.Fatal("nonce reused")
+	}
+	a[0] = 2
+	for _, bad := range [][]byte{nil, {1}, make([]byte, 40), a, []byte("enc:v1:" + strings.Repeat("A", 60))} {
+		if _, err := OpenBytes(key, bad, aad); !errors.Is(err, ErrMalformed) {
+			t.Fatalf("malformed %d bytes: %v", len(bad), err)
+		}
+	}
+	for _, k := range [][]byte{nil, key[:31], make([]byte, KeySize)} {
+		if _, err := SealBytes(k, []byte("x"), aad); !errors.Is(err, ErrKeySize) {
+			t.Fatalf("SealBytes with bad key: %v", err)
+		}
+		if _, err := OpenBytes(k, b, aad); !errors.Is(err, ErrKeySize) {
+			t.Fatalf("OpenBytes with bad key: %v", err)
+		}
+	}
+}

@@ -17,7 +17,8 @@ var mdParser = goldmark.New(
 // MarkdownToHTML converts CommonMark + GFM strikethrough + ||spoiler||
 // Markdown into Goaler's sanitized rich-text HTML. Raw HTML inside the
 // Markdown is escaped by goldmark and the rendered output is passed through
-// store.SanitizeHTML.
+// store.SanitizeHTML. ![alt](/images/ID) keeps an uploaded image (saving the
+// doc drops ids that aren't the user's); images from elsewhere are left out.
 func MarkdownToHTML(md string) (string, error) {
 	md = strings.ReplaceAll(md, "\r\n", "\n")
 	if strings.TrimSpace(md) == "" {
